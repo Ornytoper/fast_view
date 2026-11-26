@@ -597,3 +597,127 @@ button {
   margin-top: 6px;
   word-break: break-all;
 }
+
+.notice {
+  position: fixed;
+  right: 14px;
+  bottom: 36px;
+  z-index: 40;
+  max-width: 55vw;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #232833;
+  color: var(--text);
+  font-size: 12.5px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 35%);
+}
+
+.menu-backdrop {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 51;
+  display: flex;
+  min-width: 220px;
+  flex-direction: column;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+}
+
+.context-menu button {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.context-menu button:hover {
+  background: #2a2f38;
+}
+
+.context-menu kbd {
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+}
+
+.modal-backdrop {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 55%);
+  inset: 0;
+}
+
+.modal {
+  width: min(560px, 92vw);
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 20px 60px rgb(0 0 0 / 55%);
+}
+
+.modal h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.field input {
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #14161a;
+  color: var(--text);
+  font: inherit;
+}
+
+.field input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.actions button.danger {
+  border-color: #7f1d1d;
+  background: #451a1a;
+}
+
+.menu-backdrop {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+}

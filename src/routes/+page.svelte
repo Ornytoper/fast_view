@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Breadcrumbs from "$lib/Breadcrumbs.svelte";
   import FileList from "$lib/FileList.svelte";
@@ -8,14 +9,19 @@
   import StatusBar from "$lib/StatusBar.svelte";
   import {
     bootstrap,
+    createDir,
+    extractArchive,
     getSettings,
     hexPreview,
     listDir,
     openExternal,
+    pastePaths,
     prefetch,
     preview as fetchPreview,
+    renamePath,
     resolvePath,
     setSettings,
+    trashPath,
   } from "$lib/api";
   import { parentDir } from "$lib/format";
   import {
@@ -31,7 +37,13 @@
     sortEntries,
     type SortKey,
   } from "$lib/list";
-  import type { Entry, OpenRequest, PreviewState, Settings } from "$lib/types";
+  import type {
+    Entry,
+    ExtractResult,
+    OpenRequest,
+    PreviewState,
+    Settings,
+  } from "$lib/types";
 
   let dir = $state("");
   let entries = $state<Entry[]>([]);
@@ -52,6 +64,22 @@
   let previewRequestId = 0;
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastExtractDir = $state("");
+  let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
+  let menu = $state<{ index: number; x: number; y: number } | null>(null);
+  let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  type Dialog =
+    | { kind: "extract"; entry: Entry; result: ExtractResult | null }
+    | { kind: "rename"; entry: Entry }
+    | { kind: "newFolder" }
+    | { kind: "delete"; entry: Entry };
+
+  let dialog = $state<Dialog | null>(null);
+  let dialogValue = $state("");
+  let dialogError = $state<string | null>(null);
+  let dialogBusy = $state(false);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -76,6 +104,7 @@
   const filtered = $derived(visible(entries));
   const current = $derived(filtered[selected]);
   const previewOpen = $derived(preview.status !== "closed");
+  const menuEntry = $derived(menu ? filtered[menu.index] : undefined);
   const sortOptions = $derived([
     { key: "name" as SortKey, label: $t("sortName") },
     { key: "size" as SortKey, label: $t("sortSize") },
@@ -88,6 +117,7 @@
     showHidden = config.showHidden;
     iconSize = nearestIconSize(config.iconSize ?? 20);
     localePref = config.locale;
+    lastExtractDir = config.lastExtractDir ?? "";
     locale.set(
       config.locale === "ru" || config.locale === "en"
         ? config.locale
@@ -105,6 +135,7 @@
         showHidden,
         locale: localePref,
         iconSize,
+        lastExtractDir,
       }).catch(() => {});
     }, 300);
   }
@@ -301,6 +332,7 @@
 
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
+    else if (entry.ext === "rpa") openExtractDialog(entry);
     else void openExternal(entry.path);
   }
 
@@ -386,6 +418,181 @@
     persistSettings();
   }
 
+  function showNotice(message: string) {
+    notice = message;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      notice = null;
+      noticeTimer = null;
+    }, 4000);
+  }
+
+  function openMenu(index: number, event: MouseEvent) {
+    event.preventDefault();
+    selected = index;
+    menu = {
+      index,
+      x: Math.min(event.clientX, window.innerWidth - 250),
+      y: Math.min(event.clientY, window.innerHeight - 330),
+    };
+  }
+
+  function openExtractDialog(entry: Entry) {
+    menu = null;
+    dialogError = null;
+    dialogBusy = false;
+    const stem = entry.name.replace(/\.[^.]+$/, "");
+    dialogValue = lastExtractDir || `${parentDir(entry.path)}/${stem}`;
+    dialog = { kind: "extract", entry, result: null };
+  }
+
+  async function browseForDir() {
+    try {
+      const selectedPath = await openDialog({
+        directory: true,
+        defaultPath: dialogValue,
+      });
+      if (typeof selectedPath === "string") dialogValue = selectedPath;
+    } catch (error) {
+      dialogError = String(error);
+    }
+  }
+
+  async function runExtract() {
+    if (dialog?.kind !== "extract" || dialogBusy) return;
+    dialogBusy = true;
+    dialogError = null;
+    const entry = dialog.entry;
+    const target = dialogValue.trim();
+    try {
+      const result = await extractArchive(entry.path, target || undefined);
+      lastExtractDir = result.dest;
+      persistSettings();
+      dialog = { kind: "extract", entry, result };
+      void refresh();
+    } catch (error) {
+      dialogError = String(error);
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  function openExtractedResult() {
+    if (dialog?.kind === "extract" && dialog.result) {
+      void openExternal(dialog.result.dest);
+    }
+  }
+
+  function openRenameDialog(entry: Entry) {
+    menu = null;
+    dialogValue = entry.name;
+    dialogError = null;
+    dialog = { kind: "rename", entry };
+  }
+
+  async function runRename() {
+    if (dialog?.kind !== "rename") return;
+    dialogBusy = true;
+    dialogError = null;
+    try {
+      await renamePath(dialog.entry.path, dialogValue);
+      dialog = null;
+      showNotice($t("renamed"));
+      await refresh();
+    } catch (error) {
+      dialogError = String(error);
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  function openNewFolderDialog() {
+    menu = null;
+    dialogValue = "";
+    dialogError = null;
+    dialog = { kind: "newFolder" };
+  }
+
+  async function runNewFolder() {
+    if (dialog?.kind !== "newFolder") return;
+    dialogBusy = true;
+    dialogError = null;
+    try {
+      await createDir(dir, dialogValue);
+      dialog = null;
+      showNotice($t("folderCreated"));
+      await refresh();
+    } catch (error) {
+      dialogError = String(error);
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  function openDeleteDialog(entry: Entry) {
+    menu = null;
+    dialogError = null;
+    dialog = { kind: "delete", entry };
+  }
+
+  async function runDelete() {
+    if (dialog?.kind !== "delete") return;
+    dialogBusy = true;
+    dialogError = null;
+    try {
+      await trashPath(dialog.entry.path);
+      dialog = null;
+      showNotice($t("deleted"));
+      await refresh();
+    } catch (error) {
+      dialogError = String(error);
+    } finally {
+      dialogBusy = false;
+    }
+  }
+
+  function copySelection(cut: boolean) {
+    if (!current) return;
+    clipboard = { paths: [current.path], cut };
+    showNotice($t(cut ? "cutDone" : "copied", { name: current.name }));
+  }
+
+  async function pasteClipboard() {
+    if (!clipboard || !dir) return;
+    try {
+      const created = await pastePaths(clipboard.paths, dir, clipboard.cut);
+      if (clipboard.cut) clipboard = null;
+      showNotice($t("pasted", { count: created.length }));
+      await refresh();
+    } catch (error) {
+      showNotice(String(error));
+    }
+  }
+
+  function dialogKeydown(event: KeyboardEvent) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void dialogSubmit();
+  }
+
+  async function dialogSubmit() {
+    if (!dialog) return;
+    switch (dialog.kind) {
+      case "extract":
+        await runExtract();
+        break;
+      case "rename":
+        await runRename();
+        break;
+      case "newFolder":
+        await runNewFolder();
+        break;
+      case "delete":
+        await runDelete();
+        break;
+    }
+  }
+
   function focusSearch() {
     searchInput?.focus();
     searchInput?.select();
@@ -419,6 +626,57 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
+
+    if (dialog || menu) {
+      if (event.code === "Escape") {
+        event.preventDefault();
+        dialog = null;
+        menu = null;
+      }
+      return;
+    }
+
+    if (event.code === "F2" && current) {
+      event.preventDefault();
+      openRenameDialog(current);
+      return;
+    }
+
+    if (event.code === "Delete" && current) {
+      event.preventDefault();
+      openDeleteDialog(current);
+      return;
+    }
+
+    if (event.code === "F5") {
+      event.preventDefault();
+      void refresh();
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.code === "KeyN") {
+      event.preventDefault();
+      openNewFolderDialog();
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyC" && current) {
+      event.preventDefault();
+      copySelection(false);
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyX" && current) {
+      event.preventDefault();
+      copySelection(true);
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyV") {
+      event.preventDefault();
+      void pasteClipboard();
+      return;
+    }
 
     if (
       (event.ctrlKey || event.metaKey) &&
@@ -697,6 +955,7 @@
         {iconSize}
         onselect={select}
         onactivate={activate}
+        onmenu={openMenu}
       />
     </aside>
 
@@ -707,9 +966,213 @@
         onclose={closePreview}
         onopen={handleOpen}
         onhex={handleHex}
+        onextract={openExtractDialog}
       />
     {/if}
   </div>
 
   <StatusBar entry={current} count={filtered.length} />
+
+  {#if notice}
+    <div class="notice">{notice}</div>
+  {/if}
 </div>
+
+{#if menu && menuEntry}
+  <button
+    type="button"
+    class="menu-backdrop"
+    aria-label={$t("close")}
+    onclick={() => (menu = null)}
+    oncontextmenu={(event) => {
+      event.preventDefault();
+      menu = null;
+    }}
+  ></button>
+  <div class="context-menu" role="menu" style={`left: ${menu.x}px; top: ${menu.y}px`}>
+    {#if menuEntry.isDir}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          const entry = menuEntry;
+          menu = null;
+          if (entry) activate(entry);
+        }}>{$t("open")}</button
+      >
+    {/if}
+    {#if menuEntry.ext === "rpa"}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          const entry = menuEntry;
+          menu = null;
+          if (entry) openExtractDialog(entry);
+        }}>{$t("extract")}</button
+      >
+    {/if}
+    {#if !menuEntry.isDir}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          const entry = menuEntry;
+          menu = null;
+          if (entry) void openExternal(entry.path);
+        }}>{$t("openExternal")}</button
+      >
+    {/if}
+    <div class="menu-sep"></div>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        const entry = menuEntry;
+        menu = null;
+        if (entry) openRenameDialog(entry);
+      }}>{$t("rename")} <kbd>F2</kbd></button
+    >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        menu = null;
+        copySelection(false);
+      }}>{$t("copy")} <kbd>Ctrl+C</kbd></button
+    >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        menu = null;
+        copySelection(true);
+      }}>{$t("cut")} <kbd>Ctrl+X</kbd></button
+    >
+    {#if clipboard}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          menu = null;
+          void pasteClipboard();
+        }}>{$t("paste")} <kbd>Ctrl+V</kbd></button
+      >
+    {/if}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => {
+        const entry = menuEntry;
+        menu = null;
+        if (entry) openDeleteDialog(entry);
+      }}>{$t("delete")} <kbd>Del</kbd></button
+    >
+    <div class="menu-sep"></div>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => openNewFolderDialog()}
+      >{$t("newFolder")} <kbd>Ctrl+Shift+N</kbd></button
+    >
+  </div>
+{/if}
+
+{#if dialog}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={() => {
+      if (!dialogBusy) dialog = null;
+    }}
+  >
+    <div
+      class="modal"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      onclick={(event) => event.stopPropagation()}
+      onkeydown={(event) => {
+        if (event.key === "Escape" && !dialogBusy) dialog = null;
+      }}
+    >
+      {#if dialog.kind === "extract"}
+        <h3>{$t("extractTitle")}</h3>
+        {#if dialog.result}
+          <p>{$t("extracted", { files: dialog.result.files })}</p>
+          <p class="meta extract-path">{dialog.result.dest}</p>
+          <div class="actions">
+            <button type="button" class="primary" onclick={openExtractedResult}>
+              {$t("openExtracted")}
+            </button>
+            <button type="button" onclick={() => (dialog = null)}>{$t("close")}</button>
+          </div>
+        {:else}
+          <p class="meta">{dialog.entry.name}</p>
+          <label class="field"
+            >{$t("extractTo")}
+            <input bind:value={dialogValue} onkeydown={dialogKeydown} />
+          </label>
+          <div class="actions">
+            <button type="button" onclick={() => void browseForDir()}>{$t("browse")}</button>
+            <button
+              type="button"
+              class="primary"
+              disabled={dialogBusy}
+              onclick={() => void runExtract()}
+            >
+              {dialogBusy ? $t("extracting") : $t("extract")}
+            </button>
+            <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+          </div>
+        {/if}
+      {:else if dialog.kind === "rename"}
+        <h3>{$t("rename")}</h3>
+        <label class="field"
+          >{$t("rename")}
+          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
+        </label>
+        <div class="actions">
+          <button type="button" class="primary" disabled={dialogBusy} onclick={() => void runRename()}>
+            {$t("save")}
+          </button>
+          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+        </div>
+      {:else if dialog.kind === "newFolder"}
+        <h3>{$t("newFolder")}</h3>
+        <label class="field"
+          >{$t("newFolder")}
+          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
+        </label>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary"
+            disabled={dialogBusy}
+            onclick={() => void runNewFolder()}
+          >
+            {$t("save")}
+          </button>
+          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+        </div>
+      {:else if dialog.kind === "delete"}
+        <h3>{$t("deleteTitle")}</h3>
+        <p>{dialog.entry.name} — {$t("toTrash")}</p>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary danger"
+            disabled={dialogBusy}
+            onclick={() => void runDelete()}
+          >
+            {$t("delete")}
+          </button>
+          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+        </div>
+      {/if}
+      {#if dialogError}
+        <p class="error">{dialogError}</p>
+      {/if}
+    </div>
+  </div>
+{/if}

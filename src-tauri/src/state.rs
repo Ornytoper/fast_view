@@ -71,6 +71,10 @@ impl AppState {
             .any(|root| path.starts_with(root))
     }
 
+    pub fn is_root(&self, path: &Path) -> bool {
+        self.roots.lock().unwrap().iter().any(|root| root == path)
+    }
+
     pub fn cached(&self, key: &CacheKey) -> Option<RenderedPreview> {
         self.cache.lock().unwrap().get(key)
     }

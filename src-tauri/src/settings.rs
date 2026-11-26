@@ -18,6 +18,7 @@ pub struct Settings {
     pub show_hidden: bool,
     pub locale: String,
     pub icon_size: u32,
+    pub last_extract_dir: String,
 }
 
 impl Default for Settings {
@@ -28,6 +29,7 @@ impl Default for Settings {
             show_hidden: false,
             locale: String::new(),
             icon_size: 20,
+            last_extract_dir: String::new(),
         }
     }
 }
@@ -95,6 +97,7 @@ mod tests {
             show_hidden: true,
             locale: "en".into(),
             icon_size: 48,
+            last_extract_dir: "/tmp/out".into(),
         };
         settings.save_to(&path).unwrap();
 
@@ -117,12 +120,14 @@ mod tests {
             show_hidden: false,
             locale: "de".into(),
             icon_size: 500,
+            last_extract_dir: String::new(),
         }
         .normalized();
 
         assert_eq!(settings.sort_key, "name");
         assert_eq!(settings.locale, "");
         assert_eq!(settings.icon_size, MAX_ICON_SIZE);
+        assert!(settings.last_extract_dir.is_empty());
     }
 
     #[test]

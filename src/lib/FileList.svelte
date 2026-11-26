@@ -12,12 +12,14 @@
     iconSize = 20,
     onselect,
     onactivate,
+    onmenu,
   }: {
     entries: Entry[];
     selected: number;
     iconSize?: number;
     onselect: (index: number) => void;
     onactivate: (entry: Entry) => void;
+    onmenu: (index: number, event: MouseEvent) => void;
   } = $props();
 
   const rowHeight = $derived(Math.max(28, iconSize + 8));
@@ -137,6 +139,7 @@
         title={entry.path}
         onclick={() => onselect(index)}
         ondblclick={() => onactivate(entry)}
+        oncontextmenu={(event) => onmenu(index, event)}
         onkeydown={(event) => {
           if (event.key === "Enter") onselect(index);
         }}

@@ -17,6 +17,7 @@ use watcher::DirWatcher;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if let Some(request) = cli::parse_target(&argv) {
                 let _ = app.emit(dbus::EVENT_OPEN, request);
@@ -55,6 +56,10 @@ pub fn run() {
             commands::hex_preview,
             commands::open_external,
             commands::extract_archive,
+            commands::create_dir,
+            commands::rename_path,
+            commands::trash_path,
+            commands::paste_paths,
             commands::get_settings,
             commands::set_settings,
             commands::resolve_path

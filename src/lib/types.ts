@@ -116,6 +116,7 @@ export type Settings = {
   showHidden: boolean;
   locale: string;
   iconSize: number;
+  lastExtractDir: string;
 };
 
 export type ExtractResult = {

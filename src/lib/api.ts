@@ -23,5 +23,13 @@ export const setSettings = (settings: Settings) =>
   invoke<void>("set_settings", { settings });
 export const resolvePath = (path: string) =>
   invoke<OpenRequest>("resolve_path", { path });
-export const extractArchive = (path: string) =>
-  invoke<ExtractResult>("extract_archive", { path });
+export const extractArchive = (path: string, dest?: string) =>
+  invoke<ExtractResult>("extract_archive", { path, dest });
+export const createDir = (parent: string, name: string) =>
+  invoke<string>("create_dir", { parent, name });
+export const renamePath = (path: string, newName: string) =>
+  invoke<string>("rename_path", { path, newName });
+export const trashPath = (path: string) =>
+  invoke<void>("trash_path", { path });
+export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
+  invoke<string[]>("paste_paths", { paths, destDir, cut });

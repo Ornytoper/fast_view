@@ -29,6 +29,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 gtk = "0.18"
 gdkx11 = "0.18"
 x11rb = "0.13"
+tauri-plugin-dialog = "2"
+trash = "5"
 
 [dev-dependencies]
 tempfile = "3.27.0"

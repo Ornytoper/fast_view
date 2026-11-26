@@ -381,6 +381,7 @@ pub struct ExtractResult {
 pub async fn extract_archive(
     state: State<'_, AppState>,
     path: String,
+    dest: Option<String>,
 ) -> Result<ExtractResult, String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
@@ -400,7 +401,27 @@ pub async fn extract_archive(
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".into());
-    let dest = unique_dir(parent, &stem);
+
+    let dest = match dest.filter(|value| !value.trim().is_empty()) {
+        Some(chosen) => {
+            let chosen = PathBuf::from(chosen);
+            let absolute = if chosen.is_absolute() {
+                chosen
+            } else {
+                parent.join(chosen)
+            };
+            if absolute.exists() && !absolute.is_dir() {
+                return Err("выбранный путь не является папкой".into());
+            }
+            std::fs::create_dir_all(&absolute).map_err(|e| e.to_string())?;
+            absolute.canonicalize().map_err(|e| e.to_string())?
+        }
+        None => unique_dir(parent, &stem),
+    };
+
+    // Папка распаковки может быть выбрана где угодно — разрешаем её,
+    // чтобы работали «Открыть папку» и протокол.
+    state.allow(&dest);
 
     let source = canonical.clone();
     let target = dest.clone();
@@ -422,6 +443,188 @@ fn unique_dir(parent: &Path, stem: &str) -> PathBuf {
         index += 1;
     }
     candidate
+}
+
+fn allowed_path(state: &AppState, path: &Path) -> Result<PathBuf, String> {
+    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    if !state.is_allowed(&canonical) {
+        return Err("path outside opened folder".into());
+    }
+    Ok(canonical)
+}
+
+fn allowed_dir(state: &AppState, path: &Path) -> Result<PathBuf, String> {
+    let canonical = allowed_path(state, path)?;
+    if !canonical.is_dir() {
+        return Err("not a directory".into());
+    }
+    Ok(canonical)
+}
+
+fn sanitize_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+    {
+        return Err("недопустимое имя".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn unique_target(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+
+    let path = Path::new(name);
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().into_owned());
+
+    for index in 1..10_000 {
+        let candidate = match &extension {
+            Some(extension) => dir.join(format!("{stem} ({index}).{extension}")),
+            None => dir.join(format!("{stem} ({index})")),
+        };
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(format!("{stem} (copy)"))
+}
+
+fn copy_recursive(source: &Path, target: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(source).map_err(|e| e.to_string())?;
+
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        {
+            let link = std::fs::read_link(source).map_err(|e| e.to_string())?;
+            std::os::unix::fs::symlink(link, target).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::copy(source, target).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    }
+
+    if meta.is_dir() {
+        std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            copy_recursive(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else {
+        std::fs::copy(source, target).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(path).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(path).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub fn create_dir(
+    state: State<'_, AppState>,
+    parent: String,
+    name: String,
+) -> Result<String, String> {
+    let parent = allowed_dir(&state, Path::new(&parent))?;
+    let name = sanitize_name(&name)?;
+    let target = parent.join(&name);
+    if target.exists() {
+        return Err("имя уже занято".into());
+    }
+    std::fs::create_dir(&target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn rename_path(
+    state: State<'_, AppState>,
+    path: String,
+    new_name: String,
+) -> Result<String, String> {
+    let source = allowed_path(&state, Path::new(&path))?;
+    let name = sanitize_name(&new_name)?;
+    let parent = source
+        .parent()
+        .ok_or_else(|| "нет родительской папки".to_string())?;
+    let target = parent.join(&name);
+
+    if target == source {
+        return Ok(source.to_string_lossy().into_owned());
+    }
+    if target.exists() {
+        return Err("имя уже занято".into());
+    }
+
+    std::fs::rename(&source, &target).map_err(|e| e.to_string())?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn trash_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let source = allowed_path(&state, Path::new(&path))?;
+    if state.is_root(&source) {
+        return Err("нельзя удалить открытую папку".into());
+    }
+    trash::delete(&source).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn paste_paths(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    dest_dir: String,
+    cut: bool,
+) -> Result<Vec<String>, String> {
+    let dest = allowed_dir(&state, Path::new(&dest_dir))?;
+    let mut created = Vec::new();
+
+    for raw in paths {
+        let source = allowed_path(&state, Path::new(&raw))?;
+        if source.is_dir() && dest.starts_with(&source) {
+            return Err("нельзя вложить папку в саму себя".into());
+        }
+        if cut && source.parent() == Some(dest.as_path()) {
+            continue;
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| "у файла нет имени".to_string())?;
+        let target = unique_target(&dest, name);
+
+        if cut {
+            if std::fs::rename(&source, &target).is_err() {
+                copy_recursive(&source, &target)?;
+                remove_path(&source)?;
+            }
+        } else {
+            copy_recursive(&source, &target)?;
+        }
+
+        created.push(target.to_string_lossy().into_owned());
+    }
+
+    Ok(created)
 }
 
 #[tauri::command]
@@ -460,7 +663,38 @@ pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::unique_dir;
+    use super::{copy_recursive, sanitize_name, unique_dir, unique_target};
+
+    #[test]
+    fn sanitize_rejects_paths() {
+        assert!(sanitize_name("..").is_err());
+        assert!(sanitize_name("a/b").is_err());
+        assert!(sanitize_name("a\\b").is_err());
+        assert!(sanitize_name("  ").is_err());
+        assert_eq!(sanitize_name("  name.txt ").unwrap(), "name.txt");
+    }
+
+    #[test]
+    fn unique_target_adds_suffix() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert_eq!(unique_target(dir, "a.txt".as_ref()), dir.join("a.txt"));
+        std::fs::write(dir.join("a.txt"), b"x").unwrap();
+        assert_eq!(unique_target(dir, "a.txt".as_ref()), dir.join("a (1).txt"));
+    }
+
+    #[test]
+    fn copies_directories_recursively() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join("sub")).unwrap();
+        std::fs::write(src.join("sub/file.txt"), b"data").unwrap();
+
+        let dst = tmp.path().join("dst");
+        copy_recursive(&src, &dst).unwrap();
+
+        assert_eq!(std::fs::read(dst.join("sub/file.txt")).unwrap(), b"data");
+    }
 
     #[test]
     fn extract_dir_avoids_collisions() {
