@@ -451,7 +451,12 @@
 
     hoverTimer = setTimeout(() => {
       hoverTimer = null;
-      if (!hoverAutoplay || previewOpen) return;
+      if (!hoverAutoplay) return;
+
+      // Панель, открытую вручную (Space/клик), не перехватываем.
+      const pinned = previewOpen && hoverPreviewPath === null;
+      if (pinned) return;
+
       hoverPreviewPath = entry.path;
       void openPreviewFor(entry);
     }, 350);
@@ -484,6 +489,11 @@
     if (!hoverPreviewPath) return;
     dropHoverPreview();
     closePreview();
+  }
+
+  function pinHoverPreview() {
+    // Клик внутри панели «закрепляет» превью: уход курсора его не закроет.
+    hoverPreviewPath = null;
   }
 
   function showNotice(message: string) {
@@ -1094,6 +1104,7 @@
         autoplayVideo={hoverAutoplay}
         onpreviewenter={keepHoverPreview}
         onpreviewleave={leaveHoverPane}
+        onpreviewinteract={pinHoverPreview}
       />
     {/if}
   </div>

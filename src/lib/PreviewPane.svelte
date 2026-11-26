@@ -13,6 +13,7 @@
     autoplayVideo,
     onpreviewenter,
     onpreviewleave,
+    onpreviewinteract,
   }: {
     view: PreviewState;
     bodyEl?: HTMLElement | null;
@@ -23,6 +24,7 @@
     autoplayVideo: boolean;
     onpreviewenter: () => void;
     onpreviewleave: () => void;
+    onpreviewinteract: () => void;
   } = $props();
 
   let remember = $state(false);
@@ -48,11 +50,13 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   class="preview"
   aria-label={entry?.name ?? ""}
   onmouseenter={onpreviewenter}
   onmouseleave={onpreviewleave}
+  onmousedown={onpreviewinteract}
 >
   <header>
     <span class="name">{entry?.name ?? "—"}</span>
@@ -183,20 +187,22 @@
       ></iframe>
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)} · sandbox</p>
     {:else if view.status === "open" && view.payload.kind === "media"}
-      {#if view.payload.video}
-        <!-- svelte-ignore a11y_media_has_caption -->
-        <video
-          class="media-video"
-          src={view.payload.url}
-          controls
-          preload="metadata"
-          autoplay={autoplayVideo}
-          muted={autoplayVideo}
-          playsinline
-        ></video>
-      {:else}
-        <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
-      {/if}
+      {#key view.payload.url}
+        {#if view.payload.video}
+          <!-- svelte-ignore a11y_media_has_caption -->
+          <video
+            class="media-video"
+            src={view.payload.url}
+            controls
+            preload="metadata"
+            autoplay={autoplayVideo}
+            muted={autoplayVideo}
+            playsinline
+          ></video>
+        {:else}
+          <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
+        {/if}
+      {/key}
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
     {:else if view.status === "open" && view.payload.kind === "font"}
       <div class="font-sample">
