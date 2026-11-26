@@ -299,11 +299,17 @@
     }, 180);
   }
 
-  function select(index: number) {
+  function select(index: number, autoPreview = false) {
     if (index < 0 || index >= filtered.length) return;
     dropHoverPreview();
     selected = index;
-    if (previewOpen) void openPreviewFor(filtered[index]);
+    const entry = filtered[index];
+    if (previewOpen) {
+      void openPreviewFor(entry);
+    } else if (autoPreview && hoverAutoplay && isVideo(entry)) {
+      // Стрелки при включённом автоплее открывают и запускают видео.
+      void openPreviewFor(entry);
+    }
   }
 
   function togglePreview() {
@@ -749,6 +755,7 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
+    if (hoverOwned) keepHoverPreview();
 
     if (dialog || menu) {
       if (event.code === "Escape") {
@@ -851,20 +858,20 @@
       case "ArrowDown":
       case "ArrowRight":
         event.preventDefault();
-        select(selected + 1);
+        select(selected + 1, true);
         break;
       case "ArrowUp":
       case "ArrowLeft":
         event.preventDefault();
-        select(selected - 1);
+        select(selected - 1, true);
         break;
       case "Home":
         event.preventDefault();
-        select(0);
+        select(0, true);
         break;
       case "End":
         event.preventDefault();
-        select(filtered.length - 1);
+        select(filtered.length - 1, true);
         break;
       case "PageDown":
         if (previewOpen) {
