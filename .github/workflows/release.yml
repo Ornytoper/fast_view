@@ -52,6 +52,6 @@ jobs:
             Пакеты: `.deb` (Debian/Ubuntu) и `.AppImage` (любой дистрибутив).
             После установки интеграция с Nautilus/Dolphin включается скриптом
             `scripts/install-integration.sh`.
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: --bundles deb,appimage
