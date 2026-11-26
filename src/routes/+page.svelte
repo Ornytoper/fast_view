@@ -549,7 +549,12 @@
       {#if listError}
         <p class="error list-error">{listError}</p>
       {/if}
-      <FileList entries={filtered} {selected} onselect={select} />
+      <FileList
+        entries={filtered}
+        {selected}
+        onselect={select}
+        onactivate={activate}
+      />
     </aside>
 
     {#if previewOpen}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatSize } from "./format";
+  import { t } from "./i18n";
   import { thumbUrl } from "./list";
   import type { Entry } from "./types";
 
@@ -10,10 +11,12 @@
     entries,
     selected,
     onselect,
+    onactivate,
   }: {
     entries: Entry[];
     selected: number;
     onselect: (index: number) => void;
+    onactivate: (entry: Entry) => void;
   } = $props();
 
   let viewport = $state<HTMLDivElement | null>(null);
@@ -98,6 +101,7 @@
       case "tar":
       case "gz":
       case "7z":
+      case "rar":
         return "▣";
       default:
         return "·";
@@ -126,12 +130,24 @@
         tabindex="-1"
         title={entry.path}
         onclick={() => onselect(index)}
+        ondblclick={() => onactivate(entry)}
         onkeydown={(event) => {
           if (event.key === "Enter") onselect(index);
         }}
       >
         {#if entry.isDir}
-          <span class="icon">▸</span>
+          <button
+            class="icon folder-toggle"
+            type="button"
+            title={$t("openFolder")}
+            onclick={(event) => {
+              event.stopPropagation();
+              onactivate(entry);
+            }}
+            ondblclick={(event) => event.stopPropagation()}
+          >
+            ▸
+          </button>
         {:else if thumbUrl(entry)}
           <img
             class="thumb"
