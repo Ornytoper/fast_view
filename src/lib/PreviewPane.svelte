@@ -28,11 +28,54 @@
   } = $props();
 
   let remember = $state(false);
+  let mediaEl = $state<HTMLMediaElement | null>(null);
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
   const fontUrl = $derived(
     view.status === "open" && view.payload.kind === "font" ? view.payload.url : null,
   );
+
+  $effect(() => {
+    const element = mediaEl;
+    if (!element) return;
+
+    const isVideo =
+      view.status === "open" &&
+      view.payload.kind === "media" &&
+      view.payload.video;
+    if (!isVideo) return;
+
+    // muted обязан быть выставлен ДО play(), иначе WebKit может
+    // заблокировать автоплей (и это происходило «через раз»).
+    element.muted = autoplayVideo;
+    if (!autoplayVideo) return;
+
+    let cancelled = false;
+    let retried = false;
+    const attempt = () => {
+      if (cancelled) return;
+      element.play().catch(() => {
+        if (cancelled || retried) return;
+        retried = true;
+        // WebKit иногда не успевает подготовить GStreamer-пайплайн
+        // при быстрой смене источника — одна короткая повторная попытка.
+        setTimeout(() => {
+          if (!cancelled) void element.play().catch(() => {});
+        }, 150);
+      });
+    };
+
+    if (element.readyState >= 1) {
+      attempt();
+    } else {
+      element.addEventListener("loadedmetadata", attempt, { once: true });
+    }
+
+    return () => {
+      cancelled = true;
+      element.removeEventListener("loadedmetadata", attempt);
+    };
+  });
 
   $effect(() => {
     const url = fontUrl;
@@ -192,6 +235,7 @@
           <!-- svelte-ignore a11y_media_has_caption -->
           <video
             class="media-video"
+            bind:this={mediaEl}
             src={view.payload.url}
             controls
             preload="metadata"
