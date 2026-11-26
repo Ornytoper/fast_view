@@ -4,7 +4,8 @@
 
 ## Статус
 
-Шаг 1: список файлов + превью текста и картинок.
+Шаг 2: навигация по папкам с breadcrumbs, машина состояний превью,
+CLI `--preview`, single instance, D-Bus `org.gnome.NautilusPreviewer`.
 
 ## Разработка
 
@@ -14,19 +15,44 @@
     ./scripts/gen-fixtures.sh
     FASTVIEW_DIR="$PWD/fixtures" npm run tauri dev
 
+## Запуск собранного бинарника
+
+    fastview ~/Downloads                  # папка
+    fastview ~/Downloads/file.txt         # папка + выбор файла
+    fastview --preview ~/Downloads/a.pdf  # сразу открыть превью
+
+Повторный запуск не создаёт второе окно: путь уходит в уже открытое.
+
 ## Клавиши
 
-- Space — открыть/закрыть превью
-- Esc — закрыть
-- ↑/↓ — выбор
-- Enter — открыть системным приложением
+- `Space` — открыть/закрыть превью
+- `Esc` — закрыть превью или диалог
+- `↑/↓`, `←/→` — выбор файла
+- `Home/End` — начало/конец списка
+- `Enter` — войти в папку или открыть файл системным приложением
+- `Backspace` — на уровень выше
+- `PgUp/PgDn` — прокрутка превью
+
+## D-Bus
+
+Пока fastview запущен, он занимает имя `org.gnome.NautilusPreviewer`,
+поэтому Space в Nautilus должен открывать наше окно вместо Sushi.
+Если fastview не запущен, D-Bus активирует штатный Sushi — постоянный
+перехват потребует установки своего `.service`-файла (шаг выпуска).
+
+Проверка сервиса вручную:
+
+    gdbus call --session --dest org.gnome.NautilusPreviewer \
+      --object-path /org/gnome/NautilusPreviewer \
+      --method org.gnome.NautilusPreviewer.ShowFile \
+      "file://$PWD/fixtures/images/pixel.png" 0 false
 
 ## Проверки
 
     npm run check
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
-    cargo test -p fastview-core
+    cargo test --workspace
 
 ## Лицензия
 

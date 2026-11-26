@@ -1,13 +1,29 @@
+mod cli;
 mod commands;
+mod dbus;
 mod protocol;
 mod state;
 
 use state::AppState;
+use tauri::{Emitter, Manager};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(request) = cli::parse_target(&argv) {
+                let _ = app.emit(dbus::EVENT_OPEN, request);
+            }
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .manage(AppState::default())
+        .setup(|app| {
+            dbus::spawn(app.handle().clone());
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("fastview", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let uri = request.uri().clone();
@@ -16,7 +32,7 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![
-            commands::initial_dir,
+            commands::bootstrap,
             commands::list_dir,
             commands::preview,
             commands::open_external

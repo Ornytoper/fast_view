@@ -8,36 +8,61 @@ use fastview_core::listing::Entry;
 use fastview_core::listing::list_dir as core_list_dir;
 use fastview_core::preview::{MAX_TEXT_BYTES, TextPreview, read_head, read_text_preview};
 
+use crate::cli;
 use crate::state::AppState;
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub dir: String,
+    pub file: Option<String>,
+    pub open_preview: bool,
+}
+
+/// Стартовое состояние: `--preview <file>`, путь из argv, `FASTVIEW_DIR` или `$HOME`.
 #[tauri::command]
-pub fn initial_dir(state: State<'_, AppState>) -> Result<String, String> {
-    let candidate = std::env::var("FASTVIEW_DIR")
+pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let args: Vec<String> = std::env::args().collect();
+
+    if let Some(request) = cli::parse_target(&args)
+        && let Some(dir) = request.dir()
+    {
+        let dir = state.allow(&dir);
+        return Ok(Bootstrap {
+            dir: dir.to_string_lossy().into_owned(),
+            file: if request.is_dir {
+                None
+            } else {
+                Some(request.path)
+            },
+            open_preview: request.open_preview,
+        });
+    }
+
+    let dir = std::env::var("FASTVIEW_DIR")
         .ok()
         .map(PathBuf::from)
-        .or_else(|| {
-            std::env::args()
-                .skip(1)
-                .find(|arg| !arg.starts_with('-'))
-                .map(PathBuf::from)
-        })
-        .or_else(|| std::env::var("HOME").ok().map(PathBuf::from));
-
-    let dir = candidate
-        .filter(|p| p.is_dir())
+        .filter(|path| path.is_dir())
         .or_else(|| std::env::var("HOME").ok().map(PathBuf::from))
-        .ok_or_else(|| "cannot determine home directory".to_string())?;
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| "cannot determine initial directory".to_string())?;
 
-    let canonical = state.allow(&dir);
-    Ok(canonical.to_string_lossy().into_owned())
+    let dir = state.allow(&dir);
+    Ok(Bootstrap {
+        dir: dir.to_string_lossy().into_owned(),
+        file: None,
+        open_preview: false,
+    })
 }
 
 #[tauri::command]
 pub fn list_dir(state: State<'_, AppState>, path: String) -> Result<Vec<Entry>, String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
-    if !state.is_allowed(&canonical) {
-        return Err("path outside opened folder".into());
+    if !canonical.is_dir() {
+        return Err(format!("not a directory: {path}"));
     }
+    // Пользователь явно перешёл в эту папку — разрешаем её для превью.
+    state.allow(&canonical);
     core_list_dir(&canonical).map_err(|e| e.to_string())
 }
 

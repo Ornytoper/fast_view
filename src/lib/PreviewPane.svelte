@@ -1,22 +1,24 @@
 <script lang="ts">
-  import type { Entry, PreviewPayload } from "./types";
+  import { formatSize } from "./format";
+  import type { Entry, PreviewState } from "./types";
 
   let {
-    entry,
-    payload,
-    loading,
-    error,
+    state,
+    bodyEl = $bindable(null),
+    onclose,
+    onopen,
   }: {
-    entry: Entry | undefined;
-    payload: PreviewPayload | null;
-    loading: boolean;
-    error: string | null;
+    state: PreviewState;
+    bodyEl?: HTMLElement | null;
+    onclose: () => void;
+    onopen: (entry: Entry) => void;
   } = $props();
 
-  function size(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  const entry = $derived(state.status === "closed" ? undefined : state.entry);
+
+  function action(event: MouseEvent, run: () => void) {
+    (event.currentTarget as HTMLElement).blur();
+    run();
   }
 </script>
 
@@ -24,29 +26,42 @@
   <header>
     <span class="name">{entry?.name ?? "—"}</span>
     {#if entry && !entry.isDir}
-      <span class="meta">{size(entry.size)}</span>
+      <span class="meta">{formatSize(entry.size)}</span>
     {/if}
   </header>
 
-  <div class="body">
-    {#if loading}
+  <div class="body" bind:this={bodyEl}>
+    {#if state.status === "loading"}
       <p class="muted">Загрузка…</p>
-    {:else if error}
-      <p class="error">{error}</p>
-    {:else if payload?.kind === "text"}
-      <pre>{payload.text}{payload.truncated ? "\n\n… файл обрезан" : ""}</pre>
-      <p class="meta">{payload.mime} · {payload.encoding}</p>
-    {:else if payload?.kind === "image"}
-      <img src={payload.url} alt={entry?.name ?? ""} />
-    {:else if payload?.kind === "unsupported"}
-      <p class="muted">{payload.reason}</p>
-      <p class="meta">{payload.mime} · {size(payload.size)}</p>
-    {:else if entry?.isDir}
-      <p class="muted">Папка — превью появится на шаге 3</p>
-    {:else}
-      <p class="muted">Нет превью</p>
+    {:else if state.status === "error"}
+      <p class="error">{state.message}</p>
+    {:else if state.status === "confirm"}
+      <div class="confirm">
+        <p><strong>{state.entry.name}</strong> — бинарный файл.</p>
+        <p class="meta">{state.payload.mime} · {formatSize(state.payload.size)}</p>
+        <p class="muted">Превью для таких файлов появится на шаге 4.</p>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary"
+            onclick={(event) => action(event, () => onopen(state.entry))}
+          >
+            Открыть в системе
+          </button>
+          <button type="button" disabled title="Hex появится на шаге 4">Hex</button>
+          <button type="button" onclick={(event) => action(event, onclose)}>Отмена</button>
+        </div>
+      </div>
+    {:else if state.status === "open" && state.payload.kind === "text"}
+      <pre>{state.payload.text}{state.payload.truncated ? "\n\n… файл обрезан" : ""}</pre>
+      <p class="meta">{state.payload.mime} · {state.payload.encoding}</p>
+    {:else if state.status === "open" && state.payload.kind === "image"}
+      <img src={state.payload.url} alt={state.entry.name} />
+    {:else if state.status === "open" && state.payload.kind === "unsupported"}
+      <p class="muted">{state.payload.reason}</p>
+      <p class="meta">{state.payload.mime} · {formatSize(state.payload.size)}</p>
     {/if}
   </div>
 
-  <footer>Space — закрыть · ↑↓ — выбор · Enter — открыть</footer>
+  <footer>Space — закрыть · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть</footer>
 </section>

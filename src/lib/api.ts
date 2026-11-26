@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Entry, PreviewPayload } from "./types";
+import type { Bootstrap, Entry, PreviewPayload } from "./types";
 
-export const initialDir = () => invoke<string>("initial_dir");
+export const bootstrap = () => invoke<Bootstrap>("bootstrap");
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 export const preview = (path: string) =>
   invoke<PreviewPayload>("preview", { path });
