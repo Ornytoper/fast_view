@@ -39,6 +39,8 @@
   let showHidden = $state(false);
   let localePref = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
+  let history = $state<string[]>([]);
+  let historyIndex = $state(-1);
   let dirRequestId = 0;
   let previewRequestId = 0;
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -98,7 +100,21 @@
     }, 300);
   }
 
-  async function loadDir(path: string, selectPath?: string, openAfter = false) {
+  type HistoryMode = "push" | "restore";
+
+  function pushHistory(path: string) {
+    if (historyIndex >= 0 && history[historyIndex] === path) return;
+    history = history.slice(0, historyIndex + 1);
+    history.push(path);
+    historyIndex = history.length - 1;
+  }
+
+  async function loadDir(
+    path: string,
+    selectPath?: string,
+    openAfter = false,
+    historyMode: HistoryMode = "push",
+  ) {
     const id = ++dirRequestId;
     listError = null;
     if (previewOpen) closePreview();
@@ -107,6 +123,7 @@
       if (id !== dirRequestId) return;
       entries = list;
       dir = path;
+      if (historyMode === "push") pushHistory(path);
       const view = visible(list);
       const index = selectPath
         ? view.findIndex((entry) => entry.path === selectPath)
@@ -250,6 +267,29 @@
     void loadDir(parentDir(dir));
   }
 
+  function goBack() {
+    if (historyIndex <= 0) return;
+    historyIndex -= 1;
+    void loadDir(history[historyIndex], undefined, false, "restore");
+  }
+
+  function goForward() {
+    if (historyIndex >= history.length - 1) return;
+    historyIndex += 1;
+    void loadDir(history[historyIndex], undefined, false, "restore");
+  }
+
+  function onMouseUp(event: MouseEvent) {
+    // Боковые кнопки мыши: 3 — назад, 4 — вперёд.
+    if (event.button === 3) {
+      event.preventDefault();
+      goBack();
+    } else if (event.button === 4) {
+      event.preventDefault();
+      goForward();
+    }
+  }
+
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
     else void openExternal(entry.path);
@@ -359,6 +399,18 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
+
+    if (event.altKey && event.code === "ArrowLeft") {
+      event.preventDefault();
+      goBack();
+      return;
+    }
+
+    if (event.altKey && event.code === "ArrowRight") {
+      event.preventDefault();
+      goForward();
+      return;
+    }
 
     if (event.key === "/") {
       event.preventDefault();
@@ -484,13 +536,35 @@
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onmouseup={onMouseUp} />
 
 <div class="shell">
   <div class="app" class:with-preview={previewOpen}>
     <aside class="list-pane">
       <header class="list-header">
         <div class="nav-row">
+          <div class="nav-buttons">
+            <button
+              class="nav-btn"
+              type="button"
+              disabled={historyIndex <= 0}
+              title={$t("back")}
+              onclick={(event) => {
+                (event.currentTarget as HTMLElement).blur();
+                goBack();
+              }}>←</button
+            >
+            <button
+              class="nav-btn"
+              type="button"
+              disabled={historyIndex >= history.length - 1}
+              title={$t("forward")}
+              onclick={(event) => {
+                (event.currentTarget as HTMLElement).blur();
+                goForward();
+              }}>→</button
+            >
+          </div>
           <Breadcrumbs {dir} onnavigate={navigate} />
           <button
             class="up"

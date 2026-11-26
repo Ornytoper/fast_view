@@ -541,3 +541,29 @@ button {
 .folder-toggle:hover {
   color: var(--accent);
 }
+
+.nav-buttons {
+  display: flex;
+  gap: 2px;
+}
+
+.nav-btn {
+  min-width: 26px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.nav-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: #3a4150;
+}
+
+.nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
