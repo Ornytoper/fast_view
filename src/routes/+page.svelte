@@ -72,7 +72,8 @@
   let menu = $state<{ index: number; x: number; y: number } | null>(null);
   let notice = $state<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverPreviewPath = $state<string | null>(null);
+  let hoverOwned = $state(false);
+  let hoverPinned = $state(false);
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -270,6 +271,8 @@
   }
 
   function closePreview() {
+    hoverOwned = false;
+    hoverPinned = false;
     previewRequestId++;
     if (prefetchTimer) {
       clearTimeout(prefetchTimer);
@@ -438,7 +441,8 @@
       clearTimeout(hoverCloseTimer);
       hoverCloseTimer = null;
     }
-    hoverPreviewPath = null;
+    hoverOwned = false;
+    hoverPinned = false;
   }
 
   function onRowHover(entry: Entry, _event: MouseEvent) {
@@ -453,27 +457,27 @@
       hoverTimer = null;
       if (!hoverAutoplay) return;
 
-      // Панель, открытую вручную (Space/клик), не перехватываем.
-      const pinned = previewOpen && hoverPreviewPath === null;
-      if (pinned) return;
+      // Превью, открытое вручную (Space/клик), наведением не перехватываем.
+      if (previewOpen && !hoverOwned) return;
 
-      hoverPreviewPath = entry.path;
+      if (!previewOpen) hoverPinned = false;
+      hoverOwned = true;
       void openPreviewFor(entry);
-    }, 350);
+    }, 300);
   }
 
-  function onRowHoverEnd(entry: Entry) {
+  function onRowHoverEnd(_entry: Entry) {
     if (hoverTimer) {
       clearTimeout(hoverTimer);
       hoverTimer = null;
     }
-    if (hoverPreviewPath !== entry.path) return;
+    if (!hoverOwned || hoverPinned) return;
     if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
 
     hoverCloseTimer = setTimeout(() => {
       hoverCloseTimer = null;
-      if (!hoverPreviewPath) return;
-      hoverPreviewPath = null;
+      if (!hoverOwned || hoverPinned) return;
+      hoverOwned = false;
       closePreview();
     }, 250);
   }
@@ -486,14 +490,15 @@
   }
 
   function leaveHoverPane() {
-    if (!hoverPreviewPath) return;
+    if (!hoverOwned || hoverPinned) return;
     dropHoverPreview();
     closePreview();
   }
 
   function pinHoverPreview() {
-    // Клик внутри панели «закрепляет» превью: уход курсора его не закроет.
-    hoverPreviewPath = null;
+    // Клик внутри панели закрепляет её: уход курсора не закроет,
+    // но наведение на другое видео по-прежнему переключает превью.
+    if (hoverOwned) hoverPinned = true;
   }
 
   function showNotice(message: string) {
@@ -704,10 +709,10 @@
   }
 
   function toggleHoverAutoplay() {
-    const wasHover = hoverPreviewPath !== null;
+    const closeHover = hoverAutoplay && hoverOwned;
     hoverAutoplay = !hoverAutoplay;
     dropHoverPreview();
-    if (!hoverAutoplay && wasHover) closePreview();
+    if (closeHover) closePreview();
     persistSettings();
   }
 
