@@ -19,6 +19,7 @@ pub struct Settings {
     pub locale: String,
     pub icon_size: u32,
     pub last_extract_dir: String,
+    pub hover_autoplay: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +31,7 @@ impl Default for Settings {
             locale: String::new(),
             icon_size: 20,
             last_extract_dir: String::new(),
+            hover_autoplay: true,
         }
     }
 }
@@ -98,6 +100,7 @@ mod tests {
             locale: "en".into(),
             icon_size: 48,
             last_extract_dir: "/tmp/out".into(),
+            hover_autoplay: false,
         };
         settings.save_to(&path).unwrap();
 
@@ -121,6 +124,7 @@ mod tests {
             locale: "de".into(),
             icon_size: 500,
             last_extract_dir: String::new(),
+            hover_autoplay: true,
         }
         .normalized();
 

@@ -118,6 +118,7 @@ export type Settings = {
   locale: string;
   iconSize: number;
   lastExtractDir: string;
+  hoverAutoplay: boolean;
 };
 
 export type ExtractResult = {

@@ -68,6 +68,7 @@
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastExtractDir = $state("");
+  let hoverAutoplay = $state(true);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   let menu = $state<{ index: number; x: number; y: number } | null>(null);
   let notice = $state<string | null>(null);
@@ -127,6 +128,7 @@
     iconSize = nearestIconSize(config.iconSize ?? 20);
     localePref = config.locale;
     lastExtractDir = config.lastExtractDir ?? "";
+    hoverAutoplay = config.hoverAutoplay ?? true;
     locale.set(
       config.locale === "ru" || config.locale === "en"
         ? config.locale
@@ -145,6 +147,7 @@
         locale: localePref,
         iconSize,
         lastExtractDir,
+        hoverAutoplay,
       }).catch(() => {});
     }, 300);
   }
@@ -439,7 +442,7 @@
   }
 
   function onRowHover(entry: Entry, event: MouseEvent) {
-    if (!isVideo(entry)) return;
+    if (!hoverAutoplay || !isVideo(entry)) return;
     clearHover();
 
     const x = Math.min(event.clientX + 24, Math.max(12, window.innerWidth - 348));
@@ -673,6 +676,12 @@
         await runDelete();
         break;
     }
+  }
+
+  function toggleHoverAutoplay() {
+    hoverAutoplay = !hoverAutoplay;
+    if (!hoverAutoplay) clearHover();
+    persistSettings();
   }
 
   function focusSearch() {
@@ -976,6 +985,16 @@
               (event.currentTarget as HTMLElement).blur();
               toggleHidden();
             }}>{$t("hidden")}</button
+          >
+          <button
+            type="button"
+            class="toggle"
+            class:active={hoverAutoplay}
+            title={$t("autoplayHint")}
+            onclick={(event) => {
+              (event.currentTarget as HTMLElement).blur();
+              toggleHoverAutoplay();
+            }}>{$t("autoplay")}</button
           >
           <div
             class="icon-size"
