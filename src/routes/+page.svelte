@@ -635,22 +635,30 @@
               toggleHidden();
             }}>{$t("hidden")}</button
           >
-          <div class="icon-size" role="group" aria-label={$t("iconSize")}>
+          <div
+            class="icon-size"
+            role="group"
+            aria-label={$t("iconSize")}
+            title={$t("iconSize")}
+          >
             <button
               type="button"
               class="toggle"
               disabled={iconSize <= ICON_SIZES[0]}
               title={$t("iconSmaller")}
+              aria-label={$t("iconSmaller")}
               onclick={(event) => {
                 (event.currentTarget as HTMLElement).blur();
                 stepIconSize(-1);
               }}>−</button
             >
+            <span class="icon-size-value">{iconSize}px</span>
             <button
               type="button"
               class="toggle"
               disabled={iconSize >= ICON_SIZES[ICON_SIZES.length - 1]}
               title={$t("iconLarger")}
+              aria-label={$t("iconLarger")}
               onclick={(event) => {
                 (event.currentTarget as HTMLElement).blur();
                 stepIconSize(1);

@@ -577,3 +577,14 @@ button {
   opacity: 0.35;
   cursor: default;
 }
+
+.icon-size {
+  align-items: center;
+}
+
+.icon-size-value {
+  min-width: 34px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
