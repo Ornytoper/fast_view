@@ -1,15 +1,18 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+    time::UNIX_EPOCH,
+};
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use fastview_core::classify::{FileKind, classify};
+use fastview_core::classify::classify;
 use fastview_core::listing::Entry;
 use fastview_core::listing::list_dir as core_list_dir;
-use fastview_core::preview::{
-    HexPreview, MAX_HEX_BYTES, MAX_TEXT_BYTES, TextPreview, read_head, read_hex_preview,
-    read_text_preview,
-};
+use fastview_core::preview::{HexPreview, MAX_HEX_BYTES, read_head, read_hex_preview};
+use fastview_core::preview_cache::CacheKey;
+use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 
 use crate::cli;
 use crate::state::AppState;
@@ -89,7 +92,7 @@ pub async fn list_dir(
 pub enum PreviewPayload {
     Text {
         #[serde(flatten)]
-        text: TextPreview,
+        text: fastview_core::preview::TextPreview,
         mime: String,
     },
     Image {
@@ -118,36 +121,83 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
         return Err("path outside opened folder".into());
     }
 
-    tauri::async_runtime::spawn_blocking(move || build_preview(&canonical))
-        .await
-        .map_err(|e| e.to_string())?
+    let meta = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
+    let key = cache_key(&canonical, &meta);
+
+    let cancel = state.begin_preview();
+    if let Some(hit) = state.cached(&key) {
+        return Ok(to_payload(hit, &canonical));
+    }
+
+    let render_path = canonical.clone();
+    let rendered = tauri::async_runtime::spawn_blocking(move || {
+        let ctx = RenderContext {
+            cancel: Some(cancel),
+            ..Default::default()
+        };
+        render_preview(&render_path, &ctx)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    state.store(key, rendered.clone());
+    Ok(to_payload(rendered, &canonical))
 }
 
-fn build_preview(path: &Path) -> Result<PreviewPayload, String> {
-    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
-    let head = read_head(path, 8192).map_err(|e| e.to_string())?;
-    let classification = classify(path, &head, false);
+/// Готовит превью соседних файлов в фоне; не блокирует UI.
+#[tauri::command]
+pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    let generation = state.generation_handle();
+    let expected = generation.load(Ordering::SeqCst);
+    let worker_generation = generation.clone();
 
-    match classification.kind {
-        FileKind::Text => {
-            let text = read_text_preview(path, MAX_TEXT_BYTES).map_err(|e| e.to_string())?;
-            Ok(PreviewPayload::Text {
-                text,
-                mime: classification.mime,
-            })
+    let mut jobs: Vec<(PathBuf, CacheKey)> = Vec::new();
+    for path in paths {
+        let Ok(canonical) = Path::new(&path).canonicalize() else {
+            continue;
+        };
+        if !state.is_allowed(&canonical) {
+            continue;
         }
-        FileKind::Image => Ok(PreviewPayload::Image {
-            url: image_url(path),
-            mime: classification.mime,
-            size,
-        }),
-        kind => Ok(PreviewPayload::Unsupported {
-            mime: classification.mime,
-            binary: classification.binary,
-            size,
-            reason: format!("{kind:?}: превью появится на следующем шаге"),
-        }),
+        let Ok(meta) = std::fs::metadata(&canonical) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let key = cache_key(&canonical, &meta);
+        if state.cached(&key).is_some() {
+            continue;
+        }
+        jobs.push((canonical, key));
     }
+
+    if jobs.is_empty() {
+        return Ok(());
+    }
+
+    let rendered = tauri::async_runtime::spawn_blocking(move || {
+        let mut ready = Vec::new();
+        for (path, key) in jobs {
+            if worker_generation.load(Ordering::SeqCst) != expected {
+                break;
+            }
+            if let Ok(value) = render_preview(&path, &RenderContext::default()) {
+                ready.push((key, value));
+            }
+        }
+        ready
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if generation.load(Ordering::SeqCst) != expected {
+        return Ok(());
+    }
+    for (key, value) in rendered {
+        state.store(key, value);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -175,6 +225,43 @@ fn build_hex_preview(path: &Path) -> Result<PreviewPayload, String> {
         mime: classification.mime,
         binary: classification.binary,
     })
+}
+
+fn cache_key(path: &Path, meta: &std::fs::Metadata) -> CacheKey {
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+
+    CacheKey {
+        path: path.to_path_buf(),
+        modified_ms,
+        size: meta.len(),
+    }
+}
+
+fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
+    match rendered {
+        RenderedPreview::Text { text, mime } => PreviewPayload::Text { text, mime },
+        RenderedPreview::Image { mime, size } => PreviewPayload::Image {
+            url: image_url(path),
+            mime,
+            size,
+        },
+        RenderedPreview::Unsupported {
+            mime,
+            binary,
+            size,
+            reason,
+        } => PreviewPayload::Unsupported {
+            mime,
+            binary,
+            size,
+            reason,
+        },
+    }
 }
 
 fn image_url(path: &Path) -> String {

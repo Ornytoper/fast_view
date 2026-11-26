@@ -10,7 +10,7 @@ use serde::Serialize;
 pub const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_HEX_BYTES: usize = 32 * 1024;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextPreview {
     pub text: String,

@@ -29,15 +29,15 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("fastview", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            let uri = request.uri().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(protocol::handle(&app, &uri));
+                responder.respond(protocol::handle(&app, &request));
             });
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::list_dir,
             commands::preview,
+            commands::prefetch,
             commands::hex_preview,
             commands::open_external
         ])

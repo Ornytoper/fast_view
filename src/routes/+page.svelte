@@ -10,6 +10,7 @@
     hexPreview,
     listDir,
     openExternal,
+    prefetch,
     preview as fetchPreview,
   } from "$lib/api";
   import { parentDir } from "$lib/format";
@@ -33,6 +34,7 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let dirRequestId = 0;
   let previewRequestId = 0;
+  let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -138,6 +140,7 @@
         return;
       }
       preview = { status: "open", entry, payload };
+      schedulePrefetch();
     } catch (e) {
       if (id === previewRequestId) {
         preview = { status: "error", entry, message: String(e) };
@@ -152,6 +155,7 @@
       const payload = await hexPreview(entry.path);
       if (id !== previewRequestId) return;
       preview = { status: "open", entry, payload };
+      schedulePrefetch();
     } catch (e) {
       if (id === previewRequestId) {
         preview = { status: "error", entry, message: String(e) };
@@ -161,7 +165,29 @@
 
   function closePreview() {
     previewRequestId++;
+    if (prefetchTimer) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
     preview = { status: "closed" };
+  }
+
+  /** Подогревает кэш для соседей через 180 мс после смены файла. */
+  function schedulePrefetch() {
+    if (prefetchTimer) clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => {
+      prefetchTimer = null;
+      if (!previewOpen) return;
+
+      const neighbours: string[] = [];
+      for (const offset of [-1, 1]) {
+        const entry = filtered[selected + offset];
+        if (entry && !entry.isDir) neighbours.push(entry.path);
+      }
+      if (neighbours.length) {
+        void prefetch(neighbours).catch(() => {});
+      }
+    }, 180);
   }
 
   function select(index: number) {
@@ -368,6 +394,7 @@
 
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);
+      if (prefetchTimer) clearTimeout(prefetchTimer);
       void unlistenOpen.then((off) => off());
       void unlistenDir.then((off) => off());
     };
