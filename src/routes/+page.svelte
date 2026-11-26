@@ -26,13 +26,14 @@
   });
 
   async function loadPreview(entry?: Entry) {
+    const id = ++requestId;
+    payload = null;
+    error = null;
     if (!entry || entry.isDir) {
-      payload = null;
+      loading = false;
       return;
     }
-    const id = ++requestId;
     loading = true;
-    error = null;
     try {
       const result = await preview(entry.path);
       if (id === requestId) payload = result;
@@ -49,10 +50,20 @@
     if (previewOpen) void loadPreview(entries[index]);
   }
 
+  function closePreview() {
+    previewOpen = false;
+    requestId++;
+    loading = false;
+  }
+
   function togglePreview() {
     if (!current) return;
-    previewOpen = !previewOpen;
-    if (previewOpen) void loadPreview(current);
+    if (previewOpen) {
+      closePreview();
+      return;
+    }
+    previewOpen = true;
+    void loadPreview(current);
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -66,7 +77,7 @@
       case "Escape":
         if (previewOpen) {
           event.preventDefault();
-          previewOpen = false;
+          closePreview();
         }
         break;
       case "ArrowDown":
