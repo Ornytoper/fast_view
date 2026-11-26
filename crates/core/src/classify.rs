@@ -35,10 +35,50 @@ const IMAGE_EXTS: &[&str] = &[
 const AUDIO_EXTS: &[&str] = &["mp3", "ogg", "oga", "wav", "flac", "m4a", "opus", "aac"];
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "avi", "m4v"];
 
+/// MIME-типы, которые, несмотря на `application/*`, являются текстом.
+const TEXT_MIMES: &[&str] = &[
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/ecmascript",
+    "application/x-sh",
+    "application/x-shellscript",
+    "application/x-yaml",
+    "application/yaml",
+    "application/toml",
+    "application/x-toml",
+    "application/sql",
+    "application/graphql",
+    "application/x-httpd-php",
+    "application/x-perl",
+    "application/x-python",
+    "application/x-ruby",
+    "application/x-latex",
+    "application/x-tex",
+];
+
 pub fn extension(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
+}
+
+fn is_text_mime(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || mime.ends_with("+json")
+        || mime.ends_with("+xml")
+        || TEXT_MIMES.contains(&mime)
+}
+
+/// Конкретный «бинарный» MIME, которому можно верить больше, чем эвристике
+/// (например, ISO начинается с нулей и похож на UTF-16).
+fn is_concrete_binary_mime(mime: &str) -> bool {
+    !mime.is_empty() && mime != "application/octet-stream" && !is_text_mime(mime)
+}
+
+fn is_printable_text_byte(byte: u8) -> bool {
+    matches!(byte, 0x09 | 0x0a | 0x0d) || (0x20..0x7f).contains(&byte)
 }
 
 fn looks_like_utf16(head: &[u8]) -> bool {
@@ -46,9 +86,18 @@ fn looks_like_utf16(head: &[u8]) -> bool {
         return false;
     }
     let pairs = head.len() / 2;
-    let even_zeros = head.iter().step_by(2).filter(|b| **b == 0).count();
-    let odd_zeros = head.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
-    even_zeros * 10 > pairs * 6 || odd_zeros * 10 > pairs * 6
+    let even: Vec<u8> = head.iter().step_by(2).copied().collect();
+    let odd: Vec<u8> = head.iter().skip(1).step_by(2).copied().collect();
+
+    let even_zeros = even.iter().filter(|b| **b == 0).count();
+    let odd_zeros = odd.iter().filter(|b| **b == 0).count();
+    let even_printable = even.iter().filter(|b| is_printable_text_byte(**b)).count();
+    let odd_printable = odd.iter().filter(|b| is_printable_text_byte(**b)).count();
+
+    // Одна половина — нули, другая — осмысленный ASCII.
+    // Проверка на printable отсекает бинарники из нулей (ISO, образы дисков).
+    (odd_zeros * 10 >= pairs * 6 && even_printable * 10 >= pairs * 3)
+        || (even_zeros * 10 >= pairs * 6 && odd_printable * 10 >= pairs * 3)
 }
 
 pub fn is_probably_text(head: &[u8]) -> bool {
@@ -93,7 +142,8 @@ pub fn detect_mime(path: &Path, head: &[u8]) -> String {
 pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
     let mime = detect_mime(path, head);
     let ext = extension(path).unwrap_or_default();
-    let binary = !is_probably_text(head);
+    let text_like = is_probably_text(head);
+    let binary = !text_like || is_concrete_binary_mime(&mime);
 
     let kind = if is_dir {
         FileKind::Directory
@@ -109,12 +159,14 @@ pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
         FileKind::Audio
     } else if VIDEO_EXTS.contains(&ext.as_str()) || mime.starts_with("video/") {
         FileKind::Video
-    } else if mime.starts_with("text/") || is_probably_text(head) {
+    } else if is_text_mime(&mime) {
         FileKind::Text
-    } else if binary || mime == "application/octet-stream" {
+    } else if is_concrete_binary_mime(&mime) {
         FileKind::Binary
+    } else if text_like {
+        FileKind::Text
     } else {
-        FileKind::Unknown
+        FileKind::Binary
     };
 
     Classification { kind, mime, binary }
@@ -140,6 +192,11 @@ mod tests {
     }
 
     #[test]
+    fn zeros_are_not_text() {
+        assert!(!is_probably_text(&[0u8; 64]));
+    }
+
+    #[test]
     fn utf16_bom_is_text() {
         assert!(is_probably_text(&[0xFF, 0xFE, b'h', 0, b'i', 0]));
     }
@@ -155,5 +212,22 @@ mod tests {
         let head = b"\x89PNG\r\n\x1a\n";
         let c = classify(Path::new("pixel.png"), head, false);
         assert_eq!(c.kind, FileKind::Image);
+    }
+
+    #[test]
+    fn iso_is_binary() {
+        let head = [0u8; 32];
+        let c = classify(Path::new("/tmp/ubuntu.iso"), &head, false);
+        assert_eq!(c.kind, FileKind::Binary);
+        assert!(c.binary);
+    }
+
+    #[test]
+    fn cp1251_high_bytes_are_text() {
+        let head = b"\xcf\xf0\xe8\xe2\xe5\xf2, \xec\xe8\xf0!";
+        assert!(is_probably_text(head));
+        let c = classify(Path::new("hello-cp1251.txt"), head, false);
+        assert_eq!(c.kind, FileKind::Text);
+        assert!(!c.binary);
     }
 }

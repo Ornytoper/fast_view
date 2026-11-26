@@ -6,7 +6,10 @@ use tauri::{AppHandle, State};
 use fastview_core::classify::{FileKind, classify};
 use fastview_core::listing::Entry;
 use fastview_core::listing::list_dir as core_list_dir;
-use fastview_core::preview::{MAX_TEXT_BYTES, TextPreview, read_head, read_text_preview};
+use fastview_core::preview::{
+    HexPreview, MAX_HEX_BYTES, MAX_TEXT_BYTES, TextPreview, read_head, read_hex_preview,
+    read_text_preview,
+};
 
 use crate::cli;
 use crate::state::AppState;
@@ -94,6 +97,12 @@ pub enum PreviewPayload {
         mime: String,
         size: u64,
     },
+    Hex {
+        #[serde(flatten)]
+        hex: HexPreview,
+        mime: String,
+        binary: bool,
+    },
     Unsupported {
         mime: String,
         binary: bool,
@@ -139,6 +148,33 @@ fn build_preview(path: &Path) -> Result<PreviewPayload, String> {
             reason: format!("{kind:?}: превью появится на следующем шаге"),
         }),
     }
+}
+
+#[tauri::command]
+pub async fn hex_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<PreviewPayload, String> {
+    let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !state.is_allowed(&canonical) {
+        return Err("path outside opened folder".into());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || build_hex_preview(&canonical))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn build_hex_preview(path: &Path) -> Result<PreviewPayload, String> {
+    let head = read_head(path, 8192).map_err(|e| e.to_string())?;
+    let classification = classify(path, &head, false);
+    let hex = read_hex_preview(path, MAX_HEX_BYTES).map_err(|e| e.to_string())?;
+
+    Ok(PreviewPayload::Hex {
+        hex,
+        mime: classification.mime,
+        binary: classification.binary,
+    })
 }
 
 fn image_url(path: &Path) -> String {

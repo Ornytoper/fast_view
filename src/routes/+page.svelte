@@ -5,7 +5,13 @@
   import FileList from "$lib/FileList.svelte";
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
-  import { bootstrap, listDir, openExternal, preview as fetchPreview } from "$lib/api";
+  import {
+    bootstrap,
+    hexPreview,
+    listDir,
+    openExternal,
+    preview as fetchPreview,
+  } from "$lib/api";
   import { parentDir } from "$lib/format";
   import {
     SORT_LABELS,
@@ -27,6 +33,19 @@
   let searchInput = $state<HTMLInputElement | null>(null);
   let dirRequestId = 0;
   let previewRequestId = 0;
+
+  const BINARY_CHOICE_KEY = "fastview.binaryChoice";
+
+  function readBinaryChoice(): "open" | "hex" | null {
+    try {
+      const value = sessionStorage.getItem(BINARY_CHOICE_KEY);
+      return value === "open" || value === "hex" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  let binaryChoice = $state<"open" | "hex" | null>(readBinaryChoice());
 
   const filtered = $derived(
     sortEntries(filterEntries(entries, query), sortKey, sortDesc),
@@ -105,10 +124,34 @@
     try {
       const payload = await fetchPreview(entry.path);
       if (id !== previewRequestId) return;
-      preview =
-        payload.kind === "unsupported" && payload.binary
-          ? { status: "confirm", entry, payload }
-          : { status: "open", entry, payload };
+      if (payload.kind === "unsupported" && payload.binary) {
+        if (binaryChoice === "hex") {
+          await openHexFor(entry);
+          return;
+        }
+        if (binaryChoice === "open") {
+          void openExternal(entry.path);
+          closePreview();
+          return;
+        }
+        preview = { status: "confirm", entry, payload };
+        return;
+      }
+      preview = { status: "open", entry, payload };
+    } catch (e) {
+      if (id === previewRequestId) {
+        preview = { status: "error", entry, message: String(e) };
+      }
+    }
+  }
+
+  async function openHexFor(entry: Entry) {
+    const id = ++previewRequestId;
+    preview = { status: "loading", entry };
+    try {
+      const payload = await hexPreview(entry.path);
+      if (id !== previewRequestId) return;
+      preview = { status: "open", entry, payload };
     } catch (e) {
       if (id === previewRequestId) {
         preview = { status: "error", entry, message: String(e) };
@@ -147,9 +190,24 @@
     else void openExternal(entry.path);
   }
 
-  function openExternalAndClose(entry: Entry) {
+  function rememberChoice(choice: "open" | "hex") {
+    binaryChoice = choice;
+    try {
+      sessionStorage.setItem(BINARY_CHOICE_KEY, choice);
+    } catch {
+      // sessionStorage может быть недоступен — выбор всё равно живёт в памяти.
+    }
+  }
+
+  function handleOpen(entry: Entry, remember: boolean) {
+    if (remember) rememberChoice("open");
     void openExternal(entry.path);
     closePreview();
+  }
+
+  function handleHex(entry: Entry, remember: boolean) {
+    if (remember) rememberChoice("hex");
+    void openHexFor(entry);
   }
 
   async function handleOpenRequest(request: OpenRequest) {
@@ -275,6 +333,12 @@
           activate(current);
         }
         break;
+      case "KeyH":
+        if (current && !current.isDir) {
+          event.preventDefault();
+          void openHexFor(current);
+        }
+        break;
     }
   }
 
@@ -361,10 +425,11 @@
 
     {#if previewOpen}
       <PreviewPane
-        state={preview}
+        view={preview}
         bind:bodyEl={previewBody}
         onclose={closePreview}
-        onopen={openExternalAndClose}
+        onopen={handleOpen}
+        onhex={handleHex}
       />
     {/if}
   </div>

@@ -38,6 +38,7 @@ pub fn run() {
             commands::bootstrap,
             commands::list_dir,
             commands::preview,
+            commands::hex_preview,
             commands::open_external
         ])
         .run(tauri::generate_context!())

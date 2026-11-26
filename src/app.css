@@ -355,3 +355,22 @@ button {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 25%, transparent);
 }
+
+.remember {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.remember input {
+  accent-color: var(--accent);
+}
+
+.preview pre.hex {
+  font-size: 12px;
+  white-space: pre;
+}

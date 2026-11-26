@@ -23,6 +23,16 @@ export type ImagePreview = {
   size: number;
 };
 
+export type HexPreview = {
+  kind: "hex";
+  lines: string;
+  truncated: boolean;
+  size: number;
+  bytesRead: number;
+  mime: string;
+  binary: boolean;
+};
+
 export type UnsupportedPreview = {
   kind: "unsupported";
   mime: string;
@@ -31,7 +41,11 @@ export type UnsupportedPreview = {
   reason: string;
 };
 
-export type PreviewPayload = TextPreview | ImagePreview | UnsupportedPreview;
+export type PreviewPayload =
+  | TextPreview
+  | ImagePreview
+  | HexPreview
+  | UnsupportedPreview;
 
 export type Bootstrap = {
   dir: string;

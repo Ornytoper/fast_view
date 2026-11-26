@@ -3,18 +3,22 @@
   import type { Entry, PreviewState } from "./types";
 
   let {
-    state,
+    view,
     bodyEl = $bindable(null),
     onclose,
     onopen,
+    onhex,
   }: {
-    state: PreviewState;
+    view: PreviewState;
     bodyEl?: HTMLElement | null;
     onclose: () => void;
-    onopen: (entry: Entry) => void;
+    onopen: (entry: Entry, remember: boolean) => void;
+    onhex: (entry: Entry, remember: boolean) => void;
   } = $props();
 
-  const entry = $derived(state.status === "closed" ? undefined : state.entry);
+  let remember = $state(false);
+
+  const entry = $derived(view.status === "closed" ? undefined : view.entry);
 
   function action(event: MouseEvent, run: () => void) {
     (event.currentTarget as HTMLElement).blur();
@@ -31,37 +35,52 @@
   </header>
 
   <div class="body" bind:this={bodyEl}>
-    {#if state.status === "loading"}
+    {#if view.status === "loading"}
       <p class="muted">Загрузка…</p>
-    {:else if state.status === "error"}
-      <p class="error">{state.message}</p>
-    {:else if state.status === "confirm"}
+    {:else if view.status === "error"}
+      <p class="error">{view.message}</p>
+    {:else if view.status === "confirm"}
       <div class="confirm">
-        <p><strong>{state.entry.name}</strong> — бинарный файл.</p>
-        <p class="meta">{state.payload.mime} · {formatSize(state.payload.size)}</p>
-        <p class="muted">Превью для таких файлов появится на шаге 4.</p>
+        <p><strong>{view.entry.name}</strong> — бинарный файл.</p>
+        <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
         <div class="actions">
           <button
             type="button"
             class="primary"
-            onclick={(event) => action(event, () => onopen(state.entry))}
+            onclick={(event) => action(event, () => onopen(view.entry, remember))}
           >
             Открыть в системе
           </button>
-          <button type="button" disabled title="Hex появится на шаге 4">Hex</button>
+          <button
+            type="button"
+            onclick={(event) => action(event, () => onhex(view.entry, remember))}
+          >
+            Hex
+          </button>
           <button type="button" onclick={(event) => action(event, onclose)}>Отмена</button>
         </div>
+        <label class="remember">
+          <input type="checkbox" bind:checked={remember} />
+          Запомнить выбор до конца сессии
+        </label>
       </div>
-    {:else if state.status === "open" && state.payload.kind === "text"}
-      <pre>{state.payload.text}{state.payload.truncated ? "\n\n… файл обрезан" : ""}</pre>
-      <p class="meta">{state.payload.mime} · {state.payload.encoding}</p>
-    {:else if state.status === "open" && state.payload.kind === "image"}
-      <img src={state.payload.url} alt={state.entry.name} />
-    {:else if state.status === "open" && state.payload.kind === "unsupported"}
-      <p class="muted">{state.payload.reason}</p>
-      <p class="meta">{state.payload.mime} · {formatSize(state.payload.size)}</p>
+    {:else if view.status === "open" && view.payload.kind === "text"}
+      <pre>{view.payload.text}{view.payload.truncated ? "\n\n… файл обрезан" : ""}</pre>
+      <p class="meta">{view.payload.mime} · {view.payload.encoding}</p>
+    {:else if view.status === "open" && view.payload.kind === "image"}
+      <img src={view.payload.url} alt={view.entry.name} />
+    {:else if view.status === "open" && view.payload.kind === "hex"}
+      <pre class="hex"
+        >{view.payload.lines}{view.payload.truncated
+          ? `\n… показаны первые ${view.payload.bytesRead} байт из ${view.payload.size}`
+          : ""}</pre
+      >
+      <p class="meta">{view.payload.mime} · hex-дамп</p>
+    {:else if view.status === "open" && view.payload.kind === "unsupported"}
+      <p class="muted">{view.payload.reason}</p>
+      <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
     {/if}
   </div>
 
-  <footer>Space — закрыть · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть</footer>
+  <footer>Space — закрыть · H — hex · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть</footer>
 </section>
