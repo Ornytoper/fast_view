@@ -96,8 +96,8 @@ refused». Для такого запуска нужен `npm run tauri dev`; st
   `~/.cache/fastview/pdf`.
 - `csv/tsv/xlsx/xls/ods` → таблица (первый лист, до 200 строк × 50 колонок,
   ячейки обрезаются до 200 символов). XLSX/ODS читаются нативно (calamine).
-- `zip/tar/tar.gz/tgz` → список содержимого (до 2000 записей); 7z/rar пока
-  без списка.
+- `zip/tar/tar.gz/tgz/7z/rar` → список содержимого (до 2000 записей);
+  7z/rar читаются через CLI `7z` (пакет `7zip`, добавлен в рекомендации).
 - `html/htm` → iframe с `sandbox` и собственной CSP (скрипты запрещены).
 - `ttf/otf/woff/woff2` → образец шрифта через `@font-face`.
 - Тяжёлые форматы (офис, архивы, PDF, шрифты, медиа) не участвуют в prefetch,
@@ -178,8 +178,9 @@ Sushi — user-level сервис имеет приоритет над `/usr/sha
 Если fastview не запущен, D-Bus активирует штатный Sushi — постоянный
 перехват потребует установки своего `.service`-файла (шаг выпуска).
 
-`parent_xid` пока не используется: transient-окно к Nautilus не реализовано
-(на Wayland его нет, на X11 потребуется `WM_TRANSIENT_FOR`).
+Окно помечается transient-for к родителю Nautilus через `WM_TRANSIENT_FOR`
+на X11/XWayland. На чистом Wayland `parent_xid` равен нулю, и эта привязка
+не применяется.
 
 Проверка сервиса вручную:
 

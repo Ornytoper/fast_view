@@ -120,6 +120,9 @@ printf 'inside archive\n' > "$TMP/archive/sub/note.txt"
 printf '{"a":1}\n' > "$TMP/archive/data.json"
 (cd "$TMP/archive" && zip -qr "$OUT/archives/sample.zip" .)
 tar -czf "$OUT/archives/sample.tar.gz" -C "$TMP/archive" .
+if command -v 7z >/dev/null; then
+  (cd "$TMP/archive" && 7z a -bso0 -bsp0 "$OUT/archives/sample.7z" . >/dev/null)
+fi
 say "archives"
 
 # ---------- binary ----------

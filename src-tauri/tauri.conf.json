@@ -40,7 +40,8 @@
       "deb": {
         "recommends": [
           "libreoffice-core",
-          "poppler-utils"
+          "poppler-utils",
+          "7zip"
         ],
         "section": "utils",
         "priority": "optional",

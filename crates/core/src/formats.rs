@@ -2,6 +2,7 @@ use std::{
     fs::File,
     io::{BufReader, Read},
     path::Path,
+    process::Command,
 };
 
 use serde::Serialize;
@@ -168,6 +169,7 @@ pub fn list_archive(path: &Path) -> Result<ArchiveData, String> {
     }
 
     match extension(path).as_deref() {
+        Some("7z") | Some("rar") => list_7z(path),
         Some("zip") => list_zip(path),
         Some("tar") => {
             let file = File::open(path).map_err(|e| e.to_string())?;
@@ -205,6 +207,98 @@ fn list_zip(path: &Path) -> Result<ArchiveData, String> {
         total,
         entries,
     })
+}
+
+/// 7z/rar через CLI: `7z l -slt -p-`. Чистый Rust-ридер есть только для 7z,
+/// поэтому оба формата идут одним путём с понятной ошибкой при отсутствии 7z.
+fn list_7z(path: &Path) -> Result<ArchiveData, String> {
+    let text = run_7z_list(path)?;
+    let mut entries = parse_7z_slt(&text);
+    let total = entries.len();
+    let truncated = total > MAX_ARCHIVE_ENTRIES;
+    entries.truncate(MAX_ARCHIVE_ENTRIES);
+
+    let format = extension(path).unwrap_or_else(|| "7z".into());
+    Ok(ArchiveData {
+        format,
+        entries,
+        truncated,
+        total,
+    })
+}
+
+fn run_7z_list(path: &Path) -> Result<String, String> {
+    for binary in ["7z", "7zz", "7za"] {
+        let output = Command::new(binary)
+            .args(["l", "-slt", "-p-", "--"])
+            .arg(path)
+            .output();
+
+        let Ok(output) = output else {
+            continue;
+        };
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+
+    Err("не удалось прочитать архив: установите 7zip".into())
+}
+
+/// Разбор вывода `7z l -slt`: блоки `Path =`, `Size =`, `Folder = +`.
+pub fn parse_7z_slt(text: &str) -> Vec<ArchiveEntry> {
+    let mut entries: Vec<ArchiveEntry> = Vec::new();
+    let mut current: Option<ArchiveEntry> = None;
+    let mut in_entries = false;
+
+    let flush = |current: &mut Option<ArchiveEntry>, entries: &mut Vec<ArchiveEntry>| {
+        if let Some(entry) = current.take()
+            && !entry.name.is_empty()
+        {
+            entries.push(entry);
+        }
+    };
+
+    for line in text.lines() {
+        if line.starts_with("----------") {
+            in_entries = true;
+            continue;
+        }
+        if !in_entries {
+            continue;
+        }
+
+        if line.trim().is_empty() {
+            flush(&mut current, &mut entries);
+            continue;
+        }
+
+        if let Some(value) = line.strip_prefix("Path = ") {
+            flush(&mut current, &mut entries);
+            let name: String = value.chars().take(512).collect();
+            current = Some(ArchiveEntry {
+                name,
+                size: 0,
+                is_dir: false,
+            });
+        } else if let Some(value) = line.strip_prefix("Size = ") {
+            if let Some(entry) = current.as_mut() {
+                entry.size = value.trim().parse().unwrap_or(0);
+            }
+        } else if let Some(value) = line.strip_prefix("Folder = ") {
+            if let Some(entry) = current.as_mut() {
+                entry.is_dir = value.trim() == "+";
+            }
+        } else if let Some(value) = line.strip_prefix("Attributes = ")
+            && value.contains('D')
+            && let Some(entry) = current.as_mut()
+        {
+            entry.is_dir = true;
+        }
+    }
+
+    flush(&mut current, &mut entries);
+    entries
 }
 
 fn list_tar<R: Read>(reader: R, format: &str) -> Result<ArchiveData, String> {
@@ -307,6 +401,35 @@ mod tests {
             assert!(!table.columns.is_empty(), "{name}: нет колонок");
             assert!(!table.rows.is_empty(), "{name}: нет строк");
         }
+    }
+
+    #[test]
+    fn parses_7z_slt_output() {
+        let sample = "7-Zip 23.01\n\nListing archive: sample.7z\n\n--\nPath = sample.7z\nType = 7z\nPhysical Size = 100\n\n----------\nPath = data.json\nSize = 8\nPacked Size = 8\n\nPath = sub\nSize = 0\nFolder = +\n\nPath = sub/note.txt\nSize = 15\n";
+        let entries = parse_7z_slt(sample);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].name, "data.json");
+        assert_eq!(entries[0].size, 8);
+        assert!(entries[1].is_dir);
+        assert_eq!(entries[2].name, "sub/note.txt");
+    }
+
+    #[test]
+    #[ignore = "нужен 7z и fixtures"]
+    fn lists_fixture_7z() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let path = repo.join("fixtures/archives/sample.7z");
+        if !path.exists() {
+            return;
+        }
+        let archive = list_archive(&path).unwrap();
+        assert!(!archive.entries.is_empty());
+        assert!(
+            archive
+                .entries
+                .iter()
+                .any(|entry| entry.name.contains("note"))
+        );
     }
 
     #[test]

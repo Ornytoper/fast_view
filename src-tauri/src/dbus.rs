@@ -16,9 +16,6 @@ struct NautilusPreviewer {
 #[interface(name = "org.gnome.NautilusPreviewer")]
 impl NautilusPreviewer {
     async fn show_file(&self, file_uri: String, parent_xid: i32, close_if_shown: bool) {
-        // parent_xid понадобится для transient-окна на X11 (см. README).
-        let _ = parent_xid;
-
         let Some(request) = uri_to_request(&file_uri) else {
             return;
         };
@@ -38,7 +35,78 @@ impl NautilusPreviewer {
 
         let _ = self.app.emit(EVENT_OPEN, request);
         focus(&self.app);
+        make_transient(&self.app, parent_xid);
     }
+}
+
+/// Best-effort transient-окно к Nautilus. Работает только на X11/XWayland:
+/// на чистом Wayland `parent_xid` равен нулю, и делать нечего.
+#[cfg(target_os = "linux")]
+fn make_transient(app: &AppHandle, parent_xid: i32) {
+    if parent_xid <= 0 {
+        return;
+    }
+
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        set_transient_now(&handle, parent_xid as u32);
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn make_transient(_app: &AppHandle, _parent_xid: i32) {}
+
+#[cfg(target_os = "linux")]
+fn set_transient_now(app: &AppHandle, parent_xid: u32) {
+    use gtk::prelude::*;
+    use x11rb::protocol::xproto::ConnectionExt;
+    use x11rb::wrapper::ConnectionExt as _;
+
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(gtk_window) = window.gtk_window() else {
+        return;
+    };
+    let Some(gdk_window) = gtk_window.window() else {
+        return;
+    };
+
+    // На Wayland GDK-окно не X11 — просто выходим.
+    if gdk_window
+        .display()
+        .downcast_ref::<gdkx11::X11Display>()
+        .is_none()
+    {
+        return;
+    }
+
+    let Ok(x11_window) = gdk_window.clone().downcast::<gdkx11::X11Window>() else {
+        return;
+    };
+    let our_xid = x11_window.xid() as u32;
+    if our_xid == 0 {
+        return;
+    }
+
+    let Ok((connection, _screen)) = x11rb::connect(None) else {
+        return;
+    };
+    let Ok(cookie) = connection.intern_atom(false, b"WM_TRANSIENT_FOR") else {
+        return;
+    };
+    let Ok(atom) = cookie.reply() else {
+        return;
+    };
+
+    let _ = connection.change_property32(
+        x11rb::protocol::xproto::PropMode::REPLACE,
+        our_xid,
+        atom.atom,
+        x11rb::protocol::xproto::AtomEnum::WINDOW,
+        &[parent_xid],
+    );
+    let _ = connection.sync();
 }
 
 fn uri_to_request(uri: &str) -> Option<OpenRequest> {
