@@ -42,8 +42,11 @@ PDF, офис, таблицы, архивы, шрифты, hex, настройк
     # target/release/bundle/deb/*.deb
     # target/release/bundle/appimage/*.AppImage
 
+Иконка приложения сгенерирована в ComfyUI (FLUX 3 Klein) и лежит в
+`data/icon-flux.png`; из неё собираются все размеры через `npm run tauri icon`.
+
 Тег `v*` запускает `.github/workflows/release.yml`: проверки, сборка пакетов
-и черновик GitHub-релиза.
+и GitHub-релиз.
 
     git tag v1.0.0
     git push origin v1.0.0
