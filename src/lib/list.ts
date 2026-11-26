@@ -65,7 +65,16 @@ const THUMB_EXTS = new Set([
   "tiff",
 ]);
 
-export function thumbUrl(entry: Entry): string | null {
+export function thumbUrl(entry: Entry, size = 48): string | null {
   if (!entry.ext || !THUMB_EXTS.has(entry.ext)) return null;
-  return `fastview://localhost/?p=${encodeURIComponent(entry.path)}&thumb=48`;
+  const pixels = Math.min(512, Math.max(16, Math.round(size)));
+  return `fastview://localhost/?p=${encodeURIComponent(entry.path)}&thumb=${pixels}`;
+}
+
+export const ICON_SIZES = [20, 28, 36, 48, 64, 80, 96] as const;
+
+export function nearestIconSize(value: number): number {
+  return ICON_SIZES.reduce((best, size) =>
+    Math.abs(size - value) < Math.abs(best - value) ? size : best,
+  );
 }

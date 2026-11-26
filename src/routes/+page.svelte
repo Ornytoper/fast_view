@@ -24,7 +24,13 @@
     t,
     type Locale,
   } from "$lib/i18n";
-  import { filterEntries, sortEntries, type SortKey } from "$lib/list";
+  import {
+    ICON_SIZES,
+    filterEntries,
+    nearestIconSize,
+    sortEntries,
+    type SortKey,
+  } from "$lib/list";
   import type { Entry, OpenRequest, PreviewState, Settings } from "$lib/types";
 
   let dir = $state("");
@@ -37,6 +43,7 @@
   let sortKey = $state<SortKey>("name");
   let sortDesc = $state(false);
   let showHidden = $state(false);
+  let iconSize = $state<number>(20);
   let localePref = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let history = $state<string[]>([]);
@@ -79,6 +86,7 @@
     sortKey = config.sortKey;
     sortDesc = config.sortDesc;
     showHidden = config.showHidden;
+    iconSize = nearestIconSize(config.iconSize ?? 20);
     localePref = config.locale;
     locale.set(
       config.locale === "ru" || config.locale === "en"
@@ -96,6 +104,7 @@
         sortDesc,
         showHidden,
         locale: localePref,
+        iconSize,
       }).catch(() => {});
     }, 300);
   }
@@ -348,6 +357,17 @@
     }
   }
 
+  function stepIconSize(direction: 1 | -1) {
+    const index = ICON_SIZES.indexOf(iconSize as (typeof ICON_SIZES)[number]);
+    const current = index >= 0 ? index : 0;
+    const next = ICON_SIZES[
+      Math.min(ICON_SIZES.length - 1, Math.max(0, current + direction))
+    ];
+    if (next === iconSize) return;
+    iconSize = next;
+    persistSettings();
+  }
+
   function toggleHidden() {
     showHidden = !showHidden;
     selected = 0;
@@ -399,6 +419,24 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
+
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      (event.code === "Equal" || event.code === "NumpadAdd")
+    ) {
+      event.preventDefault();
+      stepIconSize(1);
+      return;
+    }
+
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      (event.code === "Minus" || event.code === "NumpadSubtract")
+    ) {
+      event.preventDefault();
+      stepIconSize(-1);
+      return;
+    }
 
     if (event.altKey && event.code === "ArrowLeft") {
       event.preventDefault();
@@ -597,6 +635,28 @@
               toggleHidden();
             }}>{$t("hidden")}</button
           >
+          <div class="icon-size" role="group" aria-label={$t("iconSize")}>
+            <button
+              type="button"
+              class="toggle"
+              disabled={iconSize <= ICON_SIZES[0]}
+              title={$t("iconSmaller")}
+              onclick={(event) => {
+                (event.currentTarget as HTMLElement).blur();
+                stepIconSize(-1);
+              }}>−</button
+            >
+            <button
+              type="button"
+              class="toggle"
+              disabled={iconSize >= ICON_SIZES[ICON_SIZES.length - 1]}
+              title={$t("iconLarger")}
+              onclick={(event) => {
+                (event.currentTarget as HTMLElement).blur();
+                stepIconSize(1);
+              }}>+</button
+            >
+          </div>
           <div class="sort" role="group" aria-label={$t("sortName")}>
             {#each sortOptions as option (option.key)}
               <button
@@ -626,6 +686,7 @@
       <FileList
         entries={filtered}
         {selected}
+        {iconSize}
         onselect={select}
         onactivate={activate}
       />

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 const SORT_KEYS: &[&str] = &["name", "size", "modified"];
 const LOCALES: &[&str] = &["", "ru", "en"];
+pub const MIN_ICON_SIZE: u32 = 16;
+pub const MAX_ICON_SIZE: u32 = 96;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -15,6 +17,7 @@ pub struct Settings {
     pub sort_desc: bool,
     pub show_hidden: bool,
     pub locale: String,
+    pub icon_size: u32,
 }
 
 impl Default for Settings {
@@ -24,6 +27,7 @@ impl Default for Settings {
             sort_desc: false,
             show_hidden: false,
             locale: String::new(),
+            icon_size: 20,
         }
     }
 }
@@ -60,6 +64,7 @@ impl Settings {
         if !LOCALES.contains(&self.locale.as_str()) {
             self.locale.clear();
         }
+        self.icon_size = self.icon_size.clamp(MIN_ICON_SIZE, MAX_ICON_SIZE);
         self
     }
 
@@ -89,6 +94,7 @@ mod tests {
             sort_desc: true,
             show_hidden: true,
             locale: "en".into(),
+            icon_size: 48,
         };
         settings.save_to(&path).unwrap();
 
@@ -110,11 +116,13 @@ mod tests {
             sort_desc: false,
             show_hidden: false,
             locale: "de".into(),
+            icon_size: 500,
         }
         .normalized();
 
         assert_eq!(settings.sort_key, "name");
         assert_eq!(settings.locale, "");
+        assert_eq!(settings.icon_size, MAX_ICON_SIZE);
     }
 
     #[test]
@@ -127,5 +135,9 @@ mod tests {
         assert_eq!(loaded.sort_key, "modified");
         assert_eq!(loaded.locale, "");
         assert!(!loaded.show_hidden);
+        assert_eq!(
+            loaded.icon_size, 20,
+            "старый конфиг получает размер по умолчанию"
+        );
     }
 }

@@ -4,28 +4,32 @@
   import { thumbUrl } from "./list";
   import type { Entry } from "./types";
 
-  const ROW_HEIGHT = 28;
   const OVERSCAN = 8;
 
   let {
     entries,
     selected,
+    iconSize = 20,
     onselect,
     onactivate,
   }: {
     entries: Entry[];
     selected: number;
+    iconSize?: number;
     onselect: (index: number) => void;
     onactivate: (entry: Entry) => void;
   } = $props();
+
+  const rowHeight = $derived(Math.max(28, iconSize + 8));
+  const iconFont = $derived(Math.max(12, Math.round(iconSize * 0.8)));
 
   let viewport = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
 
   const range = $derived.by(() => {
-    const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-    const count = Math.ceil(viewportHeight / ROW_HEIGHT) + OVERSCAN * 2;
+    const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+    const count = Math.ceil(viewportHeight / rowHeight) + OVERSCAN * 2;
     return { start: first, end: Math.min(entries.length, first + count) };
   });
 
@@ -44,13 +48,14 @@
 
   $effect(() => {
     viewportHeight;
+    rowHeight;
     const element = viewport;
     if (!element || selected < 0) return;
-    const top = selected * ROW_HEIGHT;
+    const top = selected * rowHeight;
     if (top < element.scrollTop) {
       element.scrollTop = top;
-    } else if (top + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
-      element.scrollTop = top + ROW_HEIGHT - element.clientHeight;
+    } else if (top + rowHeight > element.scrollTop + element.clientHeight) {
+      element.scrollTop = top + rowHeight - element.clientHeight;
     }
   });
 
@@ -118,13 +123,13 @@
     scrollTop = (event.currentTarget as HTMLElement).scrollTop;
   }}
 >
-  <div class="list-inner" style={`height: ${entries.length * ROW_HEIGHT}px`}>
+  <div class="list-inner" style={`height: ${entries.length * rowHeight}px`}>
     {#each visible as entry, offset (entry.path)}
       {@const index = range.start + offset}
       <div
         class="row"
         class:selected={index === selected}
-        style={`top: ${index * ROW_HEIGHT}px`}
+        style={`top: ${index * rowHeight}px; height: ${rowHeight}px; grid-template-columns: ${iconSize}px 1fr auto;`}
         role="option"
         aria-selected={index === selected}
         tabindex="-1"
@@ -139,6 +144,7 @@
           <button
             class="icon folder-toggle"
             type="button"
+            style={`font-size: ${iconFont}px`}
             title={$t("openFolder")}
             onclick={(event) => {
               event.stopPropagation();
@@ -148,18 +154,19 @@
           >
             ▸
           </button>
-        {:else if thumbUrl(entry)}
+        {:else if thumbUrl(entry, iconSize * 2)}
           <img
             class="thumb"
-            src={thumbUrl(entry)}
+            src={thumbUrl(entry, iconSize * 2)}
             alt=""
+            style={`width: ${iconSize}px; height: ${iconSize}px`}
             draggable="false"
             onerror={(event) => {
               (event.currentTarget as HTMLImageElement).style.visibility = "hidden";
             }}
           />
         {:else}
-          <span class="icon">{icon(entry)}</span>
+          <span class="icon" style={`font-size: ${iconFont}px`}>{icon(entry)}</span>
         {/if}
         <span class="name">{entry.name}</span>
         <span class="size">{entry.isDir ? "" : formatSize(entry.size)}</span>

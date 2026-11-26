@@ -115,6 +115,7 @@ export type Settings = {
   sortDesc: boolean;
   showHidden: boolean;
   locale: string;
+  iconSize: number;
 };
 
 export type Bootstrap = {

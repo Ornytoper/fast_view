@@ -567,3 +567,13 @@ button {
   opacity: 0.35;
   cursor: default;
 }
+
+.icon-size {
+  display: flex;
+  gap: 2px;
+}
+
+.toggle:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

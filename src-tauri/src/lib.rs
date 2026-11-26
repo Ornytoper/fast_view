@@ -1,9 +1,11 @@
 mod cli;
 mod commands;
 mod dbus;
+mod media_server;
 mod office;
 mod pdf;
 mod protocol;
+mod range;
 mod settings;
 mod state;
 mod watcher;

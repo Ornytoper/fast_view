@@ -1,7 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -10,6 +10,8 @@ use fastview_core::{
     preview_cache::{CacheKey, PreviewCache},
     render::RenderedPreview,
 };
+
+use crate::media_server::MediaServer;
 
 pub const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
@@ -21,6 +23,7 @@ pub struct AppState {
     last_shown: Mutex<Option<PathBuf>>,
     cache_dir: PathBuf,
     office_lock: Arc<Mutex<()>>,
+    media: OnceLock<Option<MediaServer>>,
 }
 
 fn default_cache_dir() -> PathBuf {
@@ -44,6 +47,7 @@ impl Default for AppState {
             last_shown: Mutex::new(None),
             cache_dir,
             office_lock: Arc::new(Mutex::new(())),
+            media: OnceLock::new(),
         }
     }
 }
@@ -110,6 +114,15 @@ impl AppState {
 
     pub fn office_lock(&self) -> Arc<Mutex<()>> {
         self.office_lock.clone()
+    }
+
+    /// URL для медиа через локальный HTTP-сервер (WebKit не играет видео
+    /// с кастомной схемы).
+    pub fn media_url(&self, path: &Path) -> Option<String> {
+        self.media
+            .get_or_init(|| MediaServer::start().ok())
+            .as_ref()
+            .map(|server| server.url_for(path))
     }
 }
 

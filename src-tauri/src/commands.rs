@@ -165,7 +165,7 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
 
     let cancel = state.begin_preview();
     if let Some(hit) = state.cached(&key) {
-        return Ok(to_payload(hit, &canonical));
+        return Ok(to_payload(hit, &canonical, &state));
     }
 
     let render_path = canonical.clone();
@@ -186,7 +186,7 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
     .map_err(|e| e.to_string())??;
 
     state.store(key, rendered.clone());
-    Ok(to_payload(rendered, &canonical))
+    Ok(to_payload(rendered, &canonical, &state))
 }
 
 /// Готовит превью соседних файлов в фоне; не блокирует UI.
@@ -306,7 +306,7 @@ fn is_prefetchable(path: &Path) -> bool {
     fastview_core::classify::extension(path).is_none_or(|ext| !HEAVY.contains(&ext.as_str()))
 }
 
-fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
+fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> PreviewPayload {
     match rendered {
         RenderedPreview::Text { text, mime } => PreviewPayload::Text { text, mime },
         RenderedPreview::Image { mime, size } => PreviewPayload::Image {
@@ -329,7 +329,7 @@ fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
             size,
         },
         RenderedPreview::Media { mime, size, video } => PreviewPayload::Media {
-            url: file_url(path),
+            url: state.media_url(path).unwrap_or_else(|| file_url(path)),
             mime,
             size,
             video,
