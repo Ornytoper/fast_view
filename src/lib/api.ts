@@ -18,8 +18,6 @@ export const hexPreview = (path: string) =>
   invoke<PreviewPayload>("hex_preview", { path });
 export const openExternal = (path: string) =>
   invoke<void>("open_external", { path });
-export const mediaUrl = (path: string) =>
-  invoke<string | null>("media_url", { path });
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) =>
   invoke<void>("set_settings", { settings });

@@ -10,6 +10,9 @@
     onopen,
     onhex,
     onextract,
+    autoplayVideo,
+    onpreviewenter,
+    onpreviewleave,
   }: {
     view: PreviewState;
     bodyEl?: HTMLElement | null;
@@ -17,6 +20,9 @@
     onopen: (entry: Entry, remember: boolean) => void;
     onhex: (entry: Entry, remember: boolean) => void;
     onextract: (entry: Entry) => void;
+    autoplayVideo: boolean;
+    onpreviewenter: () => void;
+    onpreviewleave: () => void;
   } = $props();
 
   let remember = $state(false);
@@ -42,7 +48,12 @@
   }
 </script>
 
-<section class="preview">
+<section
+  class="preview"
+  aria-label={entry?.name ?? ""}
+  onmouseenter={onpreviewenter}
+  onmouseleave={onpreviewleave}
+>
   <header>
     <span class="name">{entry?.name ?? "—"}</span>
     {#if entry && !entry.isDir}
@@ -174,7 +185,15 @@
     {:else if view.status === "open" && view.payload.kind === "media"}
       {#if view.payload.video}
         <!-- svelte-ignore a11y_media_has_caption -->
-        <video class="media-video" src={view.payload.url} controls preload="metadata"></video>
+        <video
+          class="media-video"
+          src={view.payload.url}
+          controls
+          preload="metadata"
+          autoplay={autoplayVideo}
+          muted={autoplayVideo}
+          playsinline
+        ></video>
       {:else}
         <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
       {/if}
