@@ -1,4 +1,5 @@
 <script lang="ts">
+  import FolderIcon from "./FolderIcon.svelte";
   import { formatSize } from "./format";
   import { t } from "./i18n";
   import { thumbUrl } from "./list";
@@ -148,7 +149,7 @@
           <button
             class="icon folder-toggle"
             type="button"
-            style={`font-size: ${iconFont}px`}
+            style={`width: ${iconSize}px; height: ${iconSize}px`}
             title={$t("openFolder")}
             onclick={(event) => {
               event.stopPropagation();
@@ -156,7 +157,7 @@
             }}
             ondblclick={(event) => event.stopPropagation()}
           >
-            ▸
+            <FolderIcon nested={entry.hasSubdirs} />
           </button>
         {:else if thumbUrl(entry, iconSize * 2)}
           <img

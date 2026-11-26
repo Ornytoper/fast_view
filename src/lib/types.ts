@@ -5,6 +5,7 @@ export type Entry = {
   size: number;
   modifiedMs: number | null;
   ext: string | null;
+  hasSubdirs: boolean;
 };
 
 export type TextPreview = {

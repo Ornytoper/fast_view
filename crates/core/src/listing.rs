@@ -13,6 +13,18 @@ pub struct Entry {
     pub size: u64,
     pub modified_ms: Option<u64>,
     pub ext: Option<String>,
+    pub has_subdirs: bool,
+}
+
+const MAX_SUBDIR_SCAN: usize = 500;
+
+fn has_subdirs(path: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(path) else {
+        return false;
+    };
+    entries
+        .take(MAX_SUBDIR_SCAN)
+        .any(|entry| entry.is_ok_and(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())))
 }
 
 pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
@@ -47,6 +59,7 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             size,
             modified_ms,
             ext: extension(&path),
+            has_subdirs: is_dir && has_subdirs(&path),
         });
     }
 
@@ -62,6 +75,25 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_directories_with_children() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("with-child")).unwrap();
+        std::fs::create_dir(tmp.path().join("with-child/nested")).unwrap();
+        std::fs::create_dir(tmp.path().join("leaf")).unwrap();
+        std::fs::write(tmp.path().join("leaf/file.txt"), b"x").unwrap();
+
+        let entries = list_dir(tmp.path()).unwrap();
+        let with_child = entries
+            .iter()
+            .find(|entry| entry.name == "with-child")
+            .unwrap();
+        let leaf = entries.iter().find(|entry| entry.name == "leaf").unwrap();
+
+        assert!(with_child.has_subdirs);
+        assert!(!leaf.has_subdirs);
+    }
 
     #[test]
     fn dirs_come_first() {
