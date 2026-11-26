@@ -17,11 +17,22 @@ CLI `--preview`, single instance, D-Bus `org.gnome.NautilusPreviewer`.
 
 ## Запуск собранного бинарника
 
+    npm run tauri build -- --no-bundle   # самодостаточный target/release/fastview
+    ./target/release/fastview ~/Downloads
+
     fastview ~/Downloads                  # папка
     fastview ~/Downloads/file.txt         # папка + выбор файла
     fastview --preview ~/Downloads/a.pdf  # сразу открыть превью
 
 Повторный запуск не создаёт второе окно: путь уходит в уже открытое.
+
+### Важно про `cargo build`
+
+Бинарник из `cargo build -p fastview` (`target/debug/fastview`) собирается в
+dev-режиме и **не встраивает** фронтенд: он открывает `http://localhost:1420`.
+Без запущенного Vite в окне будет «Could not connect to localhost: Connection
+refused». Для такого запуска нужен `npm run tauri dev`; standalone-бинарник
+получается только через `tauri build`.
 
 ## Клавиши
 
