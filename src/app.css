@@ -514,6 +514,19 @@ button {
   flex-wrap: wrap;
 }
 
+.media-holder.hidden {
+  display: none;
+}
+
+.media-holder video {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 200px);
+  margin: 0 auto;
+  border-radius: 6px;
+  background: #000;
+}
+
 .media-video {
   display: block;
   max-width: 100%;

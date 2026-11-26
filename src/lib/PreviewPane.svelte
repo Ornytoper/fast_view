@@ -28,7 +28,18 @@
   } = $props();
 
   let remember = $state(false);
-  let mediaEl = $state<HTMLMediaElement | null>(null);
+  let mediaEl = $state<HTMLVideoElement | null>(null);
+  let mediaSrc = $state<string | null>(null);
+
+  const mediaPayload = $derived(
+    view.status === "open" && view.payload.kind === "media" ? view.payload : null,
+  );
+  const videoActive = $derived(mediaPayload?.video === true);
+
+  $effect(() => {
+    const payload = mediaPayload;
+    if (payload?.video) mediaSrc = payload.url;
+  });
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
   const fontUrl = $derived(
@@ -37,43 +48,50 @@
 
   $effect(() => {
     const element = mediaEl;
-    if (!element) return;
+    const url = mediaSrc;
+    const active = videoActive;
+    if (!element || !url) return;
 
-    const isVideo =
-      view.status === "open" &&
-      view.payload.kind === "media" &&
-      view.payload.video;
-    if (!isVideo) return;
+    if (!active) {
+      element.pause();
+      return;
+    }
 
-    // muted обязан быть выставлен ДО play(), иначе WebKit может
-    // заблокировать автоплей (и это происходило «через раз»).
+    // muted обязан быть выставлен ДО play(), иначе WebKit блокирует автоплей.
     element.muted = autoplayVideo;
     if (!autoplayVideo) return;
 
     let cancelled = false;
-    let retried = false;
-    const attempt = () => {
+    let retries = 0;
+
+    const tryPlay = () => {
       if (cancelled) return;
-      element.play().catch(() => {
-        if (cancelled || retried) return;
-        retried = true;
-        // WebKit иногда не успевает подготовить GStreamer-пайплайн
-        // при быстрой смене источника — одна короткая повторная попытка.
-        setTimeout(() => {
-          if (!cancelled) void element.play().catch(() => {});
-        }, 150);
-      });
+      element.muted = true;
+      element.play().catch(scheduleRetry);
     };
 
-    if (element.readyState >= 1) {
-      attempt();
-    } else {
-      element.addEventListener("loadedmetadata", attempt, { once: true });
-    }
+    const scheduleRetry = () => {
+      if (cancelled || retries >= 2) return;
+      retries += 1;
+      setTimeout(() => {
+        if (cancelled) return;
+        // Пересоздание элемента в WebKit вешает пайплайн, поэтому
+        // перезагружаем переиспользуемый: load() + play().
+        element.load();
+        element.play().catch(() => {});
+      }, 250 * retries);
+    };
+
+    element.addEventListener("canplay", tryPlay);
+    element.addEventListener("loadeddata", tryPlay);
+    element.addEventListener("error", scheduleRetry);
+    tryPlay();
 
     return () => {
       cancelled = true;
-      element.removeEventListener("loadedmetadata", attempt);
+      element.removeEventListener("canplay", tryPlay);
+      element.removeEventListener("loadeddata", tryPlay);
+      element.removeEventListener("error", scheduleRetry);
     };
   });
 
@@ -109,6 +127,20 @@
   </header>
 
   <div class="body" bind:this={bodyEl}>
+    <div class="media-holder" class:hidden={!videoActive}>
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        class="media-video"
+        bind:this={mediaEl}
+        src={mediaSrc ?? undefined}
+        controls
+        preload="metadata"
+        autoplay={autoplayVideo}
+        muted={autoplayVideo}
+        playsinline
+      ></video>
+    </div>
+
     {#if view.status === "loading"}
       <p class="muted">{$t("loading")}</p>
     {:else if view.status === "error"}
@@ -230,23 +262,9 @@
       ></iframe>
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)} · sandbox</p>
     {:else if view.status === "open" && view.payload.kind === "media"}
-      {#key view.payload.url}
-        {#if view.payload.video}
-          <!-- svelte-ignore a11y_media_has_caption -->
-          <video
-            class="media-video"
-            bind:this={mediaEl}
-            src={view.payload.url}
-            controls
-            preload="metadata"
-            autoplay={autoplayVideo}
-            muted={autoplayVideo}
-            playsinline
-          ></video>
-        {:else}
-          <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
-        {/if}
-      {/key}
+      {#if !view.payload.video}
+        <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
+      {/if}
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
     {:else if view.status === "open" && view.payload.kind === "font"}
       <div class="font-sample">
