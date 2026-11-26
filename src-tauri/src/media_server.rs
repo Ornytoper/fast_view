@@ -92,8 +92,18 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     let mut reader = BufReader::new(stream.try_clone()?);
 
     let mut request_line = String::new();
-    if reader.read_line(&mut request_line)? == 0 {
-        return Ok(());
+    loop {
+        let mut byte = [0u8; 1];
+        if reader.read(&mut byte)? == 0 {
+            break;
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        request_line.push(byte[0] as char);
+        if request_line.len() > 1024 {
+            return respond(&mut stream, 431, "Request Header Fields Too Large", b"");
+        }
     }
 
     let mut parts = request_line.split_whitespace();
@@ -266,6 +276,18 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/media/deadbeef", server.port);
         let (head, _) = request(&url, "");
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    }
+
+    #[test]
+    fn rejects_oversized_request_line() {
+        let server = MediaServer::start().unwrap();
+        let mut stream = TcpStream::connect(format!("127.0.0.1:{}", server.port)).unwrap();
+        stream.write_all(&[b'A'; 2048]).unwrap();
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let response = String::from_utf8_lossy(&response);
+        assert!(response.contains("431"), "{response}");
     }
 
     #[test]

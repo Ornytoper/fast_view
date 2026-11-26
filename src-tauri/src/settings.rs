@@ -54,7 +54,7 @@ impl Settings {
         }
 
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let temporary = path.with_extension("json.tmp");
+        let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
         fs::write(&temporary, json).map_err(|e| e.to_string())?;
         fs::rename(&temporary, path).map_err(|e| e.to_string())
     }

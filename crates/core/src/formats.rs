@@ -196,8 +196,11 @@ fn list_zip(path: &Path) -> Result<ArchiveData, String> {
         let Ok(entry) = archive.by_index(index) else {
             continue;
         };
+        let Ok(name) = entry.name() else {
+            continue;
+        };
         entries.push(ArchiveEntry {
-            name: entry.name().to_string(),
+            name: name.into_owned(),
             size: entry.size(),
             is_dir: entry.is_dir(),
         });

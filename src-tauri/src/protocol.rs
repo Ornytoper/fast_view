@@ -9,7 +9,7 @@ use crate::range::{parse_range, read_range};
 use crate::state::AppState;
 
 const MAX_INLINE_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_THUMB_PIXELS: u64 = 80_000_000;
+const MAX_THUMB_PIXELS: u64 = 24_000_000;
 const MAX_THUMB_SIDE: u32 = 512;
 
 pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Response<Vec<u8>> {

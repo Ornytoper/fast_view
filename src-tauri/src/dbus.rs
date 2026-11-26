@@ -137,9 +137,9 @@ pub fn spawn(app: AppHandle) {
 }
 
 async fn serve(app: AppHandle) -> zbus::Result<()> {
-    let _connection = zbus::connection::Builder::session()?
-        .name("org.gnome.NautilusPreviewer")?
-        .serve_at("/org/gnome/NautilusPreviewer", NautilusPreviewer { app })?
+    let _connection = zbus::connection::Builder::session()
+        .name("org.gnome.NautilusPreviewer")
+        .serve_at("/org/gnome/NautilusPreviewer", NautilusPreviewer { app })
         .build()
         .await?;
 

@@ -57,8 +57,10 @@ impl RpaArchive {
             .read_to_end(&mut compressed)
             .map_err(|e| e.to_string())?;
 
+        const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
         let mut decompressed = Vec::new();
         ZlibDecoder::new(compressed.as_slice())
+            .take(MAX_INDEX_BYTES)
             .read_to_end(&mut decompressed)
             .map_err(|e| format!("не удалось распаковать индекс RPA: {e}"))?;
 

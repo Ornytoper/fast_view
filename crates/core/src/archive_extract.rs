@@ -30,7 +30,10 @@ fn extract_zip(path: &Path, dest: &Path) -> Result<usize, String> {
         let Ok(mut entry) = archive.by_index(index) else {
             continue;
         };
-        let Ok(relative) = safe_relative(entry.name()) else {
+        let Ok(name) = entry.name() else {
+            continue;
+        };
+        let Ok(relative) = safe_relative(&name) else {
             continue;
         };
         let target = dest.join(relative);

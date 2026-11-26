@@ -857,6 +857,7 @@
       if (refreshTimer) clearTimeout(refreshTimer);
       if (prefetchTimer) clearTimeout(prefetchTimer);
       if (saveTimer) clearTimeout(saveTimer);
+      if (noticeTimer) clearTimeout(noticeTimer);
       void unlistenOpen.then((off) => off());
       void unlistenClose.then((off) => off());
       void unlistenDir.then((off) => off());
