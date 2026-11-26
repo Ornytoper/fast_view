@@ -25,6 +25,8 @@ export const resolvePath = (path: string) =>
   invoke<OpenRequest>("resolve_path", { path });
 export const extractArchive = (path: string, dest?: string) =>
   invoke<ExtractResult>("extract_archive", { path, dest });
+export const createDirectory = (path: string) =>
+  invoke<string>("create_directory", { path });
 export const createDir = (parent: string, name: string) =>
   invoke<string>("create_dir", { parent, name });
 export const renamePath = (path: string, newName: string) =>

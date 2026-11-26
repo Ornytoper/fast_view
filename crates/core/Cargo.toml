@@ -17,6 +17,7 @@ zip = "6"
 tar = "0.4"
 flate2 = "1"
 serde-pickle = "1"
+sevenz-rust = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

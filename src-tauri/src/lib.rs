@@ -57,6 +57,7 @@ pub fn run() {
             commands::open_external,
             commands::extract_archive,
             commands::create_dir,
+            commands::create_directory,
             commands::rename_path,
             commands::trash_path,
             commands::paste_paths,

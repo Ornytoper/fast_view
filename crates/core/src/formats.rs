@@ -170,7 +170,8 @@ pub fn list_archive(path: &Path) -> Result<ArchiveData, String> {
 
     match extension(path).as_deref() {
         Some("rpa") => list_rpa(path),
-        Some("7z") | Some("rar") => list_7z(path),
+        Some("7z") => crate::archive_extract::list_7z(path),
+        Some("rar") => list_rar(path),
         Some("zip") => list_zip(path),
         Some("tar") => {
             let file = File::open(path).map_err(|e| e.to_string())?;
@@ -232,16 +233,15 @@ fn list_rpa(path: &Path) -> Result<ArchiveData, String> {
     })
 }
 
-/// 7z/rar через CLI: `7z l -slt -p-`. Чистый Rust-ридер есть только для 7z,
-/// поэтому оба формата идут одним путём с понятной ошибкой при отсутствии 7z.
-fn list_7z(path: &Path) -> Result<ArchiveData, String> {
+/// RAR через CLI: чистого Rust-ридера нет, используем `7z l -slt -p-`.
+fn list_rar(path: &Path) -> Result<ArchiveData, String> {
     let text = run_7z_list(path)?;
     let mut entries = parse_7z_slt(&text);
     let total = entries.len();
     let truncated = total > MAX_ARCHIVE_ENTRIES;
     entries.truncate(MAX_ARCHIVE_ENTRIES);
 
-    let format = extension(path).unwrap_or_else(|| "7z".into());
+    let format = extension(path).unwrap_or_else(|| "rar".into());
     Ok(ArchiveData {
         format,
         entries,

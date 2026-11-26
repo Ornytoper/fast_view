@@ -138,7 +138,7 @@
           ? " · " + $t("archiveTruncated")
           : ""}
       </p>
-      {#if view.entry.ext === "rpa"}
+      {#if ["rpa", "zip", "7z"].includes(view.entry.ext ?? "")}
         <div class="actions extract-row">
           <button
             type="button"

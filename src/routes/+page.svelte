@@ -10,6 +10,7 @@
   import {
     bootstrap,
     createDir,
+    createDirectory,
     extractArchive,
     getSettings,
     hexPreview,
@@ -72,6 +73,7 @@
 
   type Dialog =
     | { kind: "extract"; entry: Entry; result: ExtractResult | null }
+    | { kind: "extractFolder"; entry: Entry; parent: string }
     | { kind: "rename"; entry: Entry }
     | { kind: "newFolder" }
     | { kind: "delete"; entry: Entry };
@@ -332,7 +334,7 @@
 
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
-    else if (entry.ext === "rpa") openExtractDialog(entry);
+    else if (["rpa", "zip", "7z"].includes(entry.ext ?? "")) openExtractDialog(entry);
     else void openExternal(entry.path);
   }
 
@@ -444,6 +446,34 @@
     const stem = entry.name.replace(/\.[^.]+$/, "");
     dialogValue = lastExtractDir || `${parentDir(entry.path)}/${stem}`;
     dialog = { kind: "extract", entry, result: null };
+  }
+
+  function openExtractFolderDialog() {
+    if (dialog?.kind !== "extract") return;
+    const parent = dialogValue.trim() || parentDir(dialog.entry.path);
+    dialogValue = "";
+    dialogError = null;
+    dialog = { kind: "extractFolder", entry: dialog.entry, parent };
+  }
+
+  async function runExtractFolder() {
+    if (dialog?.kind !== "extractFolder") return;
+    const name = dialogValue.trim();
+    if (!name) {
+      dialogError = $t("newFolder");
+      return;
+    }
+    dialogBusy = true;
+    dialogError = null;
+    try {
+      const created = await createDirectory(`${dialog.parent}/${name}`);
+      dialog = { kind: "extract", entry: dialog.entry, result: null };
+      dialogValue = created;
+    } catch (error) {
+      dialogError = String(error);
+    } finally {
+      dialogBusy = false;
+    }
   }
 
   async function browseForDir() {
@@ -580,6 +610,9 @@
     switch (dialog.kind) {
       case "extract":
         await runExtract();
+        break;
+      case "extractFolder":
+        await runExtractFolder();
         break;
       case "rename":
         await runRename();
@@ -1114,6 +1147,7 @@
             <input bind:value={dialogValue} onkeydown={dialogKeydown} />
           </label>
           <div class="actions">
+            <button type="button" onclick={openExtractFolderDialog}>{$t("createFolder")}</button>
             <button type="button" onclick={() => void browseForDir()}>{$t("browse")}</button>
             <button
               type="button"
@@ -1126,6 +1160,24 @@
             <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
           </div>
         {/if}
+      {:else if dialog.kind === "extractFolder"}
+        <h3>{$t("createFolder")}</h3>
+        <p class="meta extract-path">{dialog.parent}</p>
+        <label class="field"
+          >{$t("newFolder")}
+          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
+        </label>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary"
+            disabled={dialogBusy}
+            onclick={() => void runExtractFolder()}
+          >
+            {$t("createFolder")}
+          </button>
+          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+        </div>
       {:else if dialog.kind === "rename"}
         <h3>{$t("rename")}</h3>
         <label class="field"

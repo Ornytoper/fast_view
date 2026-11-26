@@ -14,7 +14,6 @@ use fastview_core::listing::list_dir as core_list_dir;
 use fastview_core::preview::{HexPreview, MAX_HEX_BYTES, read_head, read_hex_preview};
 use fastview_core::preview_cache::CacheKey;
 use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
-use fastview_core::rpa::RpaArchive;
 
 use crate::cli;
 use crate::office::Office;
@@ -389,11 +388,10 @@ pub async fn extract_archive(
     }
 
     let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
-    if ext != "rpa" {
-        return Err("распаковка поддерживается только для .rpa".into());
+    if !matches!(ext.as_str(), "rpa" | "zip" | "7z") {
+        return Err("распаковка поддерживается для .rpa, .zip и .7z".into());
     }
 
-    let archive = RpaArchive::open(&canonical)?;
     let parent = canonical
         .parent()
         .ok_or_else(|| "у архива нет родительской папки".to_string())?;
@@ -425,9 +423,11 @@ pub async fn extract_archive(
 
     let source = canonical.clone();
     let target = dest.clone();
-    let files = tauri::async_runtime::spawn_blocking(move || archive.extract(&source, &target))
-        .await
-        .map_err(|e| e.to_string())??;
+    let files = tauri::async_runtime::spawn_blocking(move || {
+        fastview_core::archive_extract::extract(&source, &target)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
     Ok(ExtractResult {
         dest: dest.to_string_lossy().into_owned(),
@@ -538,6 +538,28 @@ fn remove_path(path: &Path) -> Result<(), String> {
     } else {
         std::fs::remove_file(path).map_err(|e| e.to_string())
     }
+}
+
+#[tauri::command]
+pub fn create_directory(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("нужен абсолютный путь".into());
+    }
+
+    if path.exists() {
+        if !path.is_dir() {
+            return Err("путь занят файлом".into());
+        }
+        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+        state.allow(&canonical);
+        return Ok(canonical.to_string_lossy().into_owned());
+    }
+
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
+    state.allow(&canonical);
+    Ok(canonical.to_string_lossy().into_owned())
 }
 
 #[tauri::command]

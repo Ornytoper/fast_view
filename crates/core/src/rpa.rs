@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 use flate2::read::ZlibDecoder;
@@ -118,7 +118,7 @@ impl RpaArchive {
         let mut written = 0;
 
         for (name, entry) in &self.entries {
-            let relative = safe_relative(name)?;
+            let relative = crate::paths::safe_relative(name)?;
             let target = dest.join(relative);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -187,29 +187,6 @@ fn parse_part(value: &Value) -> Option<(u64, u64, Vec<u8>)> {
     let length = as_u64(&items[1])?;
     let prefix = items.get(2).and_then(as_prefix).unwrap_or_default();
     Some((offset, length, prefix))
-}
-
-/// Защита от path traversal: только относительные пути без `..`.
-fn safe_relative(name: &str) -> Result<PathBuf, String> {
-    let mut result = PathBuf::new();
-
-    for component in name.split('/') {
-        if component.is_empty() || component == "." {
-            continue;
-        }
-        if component == ".." {
-            return Err(format!("небезопасный путь в архиве: {name}"));
-        }
-        if component.contains('\\') || component.contains(':') {
-            return Err(format!("небезопасный путь в архиве: {name}"));
-        }
-        result.push(component);
-    }
-
-    if result.as_os_str().is_empty() {
-        return Err(format!("пустое имя файла в архиве: {name}"));
-    }
-    Ok(result)
 }
 
 #[cfg(test)]
