@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatSize } from "./format";
+  import { t } from "./i18n";
   import type { Entry, PreviewState } from "./types";
 
   let {
@@ -49,12 +50,12 @@
 
   <div class="body" bind:this={bodyEl}>
     {#if view.status === "loading"}
-      <p class="muted">Загрузка…</p>
+      <p class="muted">{$t("loading")}</p>
     {:else if view.status === "error"}
       <p class="error">{view.message}</p>
     {:else if view.status === "confirm"}
       <div class="confirm">
-        <p><strong>{view.entry.name}</strong> — бинарный файл.</p>
+        <p><strong>{view.entry.name}</strong> — {$t("binary")}.</p>
         <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
         <div class="actions">
           <button
@@ -62,7 +63,7 @@
             class="primary"
             onclick={(event) => action(event, () => onopen(view.entry, remember))}
           >
-            Открыть в системе
+            {$t("openExternal")}
           </button>
           <button
             type="button"
@@ -70,28 +71,30 @@
           >
             Hex
           </button>
-          <button type="button" onclick={(event) => action(event, onclose)}>Отмена</button>
+          <button type="button" onclick={(event) => action(event, onclose)}>
+            {$t("cancel")}
+          </button>
         </div>
         <label class="remember">
           <input type="checkbox" bind:checked={remember} />
-          Запомнить выбор до конца сессии
+          {$t("remember")}
         </label>
       </div>
     {:else if view.status === "open" && view.payload.kind === "text"}
-      <pre>{view.payload.text}{view.payload.truncated ? "\n\n… файл обрезан" : ""}</pre>
+      <pre>{view.payload.text}{view.payload.truncated ? "\n\n" + $t("truncated") : ""}</pre>
       <p class="meta">{view.payload.mime} · {view.payload.encoding}</p>
     {:else if view.status === "open" && view.payload.kind === "image"}
       <img src={view.payload.url} alt={view.entry.name} />
     {:else if view.status === "open" && view.payload.kind === "hex"}
       <pre class="hex"
         >{view.payload.lines}{view.payload.truncated
-          ? `\n… показаны первые ${view.payload.bytesRead} байт из ${view.payload.size}`
+          ? "\n" + $t("hexTruncated", { bytes: view.payload.bytesRead, size: view.payload.size })
           : ""}</pre
       >
-      <p class="meta">{view.payload.mime} · hex-дамп</p>
+      <p class="meta">{view.payload.mime} · {$t("hexDump")}</p>
     {:else if view.status === "open" && view.payload.kind === "table"}
       {#if view.payload.sheet}
-        <p class="meta">Лист: {view.payload.sheet}</p>
+        <p class="meta">{$t("sheet")}: {view.payload.sheet}</p>
       {/if}
       <div class="table-wrap">
         <table>
@@ -115,7 +118,7 @@
       </div>
       <p class="meta">
         {view.payload.mime} · {formatSize(view.payload.size)}{view.payload.truncated
-          ? " · показаны первые строки"
+          ? " · " + $t("tableTruncated")
           : ""}
       </p>
     {:else if view.status === "open" && view.payload.kind === "archive"}
@@ -128,22 +131,23 @@
         {/each}
       </ul>
       <p class="meta">
-        {view.payload.format} · {view.payload.total} записей{view.payload.truncated
-          ? " · список обрезан"
+        {view.payload.format} · {$t("entries", { count: view.payload.total })}{view.payload
+          .truncated
+          ? " · " + $t("archiveTruncated")
           : ""}
       </p>
     {:else if view.status === "open" && view.payload.kind === "pdf"}
       <div class="pdf-pages">
         {#each view.payload.pages as page, index (index)}
           <figure class="pdf-page">
-            <img src={page} alt={`Страница ${index + 1}`} />
-            <figcaption>стр. {index + 1}</figcaption>
+            <img src={page} alt={$t("pageShort", { number: index + 1 })} />
+            <figcaption>{$t("pageShort", { number: index + 1 })}</figcaption>
           </figure>
         {/each}
       </div>
       <p class="meta">
-        PDF · {view.payload.pageCount} стр.{view.payload.truncatedPages
-          ? ` · показаны первые ${view.payload.pages.length}`
+        {$t("pdfSummary", { pages: view.payload.pageCount })}{view.payload.truncatedPages
+          ? " · " + $t("showingFirst", { count: view.payload.pages.length })
           : ""} · {formatSize(view.payload.size)}
       </p>
     {:else if view.status === "open" && view.payload.kind === "html"}
@@ -172,5 +176,5 @@
     {/if}
   </div>
 
-  <footer>Space — закрыть · H — hex · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть</footer>
+  <footer>{$t("footer")}</footer>
 </section>

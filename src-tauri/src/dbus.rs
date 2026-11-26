@@ -1,9 +1,13 @@
+use std::path::Path;
+
 use tauri::{AppHandle, Emitter, Manager};
 use zbus::interface;
 
 use crate::cli::OpenRequest;
+use crate::state::AppState;
 
 pub const EVENT_OPEN: &str = "open-request";
+pub const EVENT_CLOSE: &str = "close-request";
 
 struct NautilusPreviewer {
     app: AppHandle,
@@ -12,12 +16,27 @@ struct NautilusPreviewer {
 #[interface(name = "org.gnome.NautilusPreviewer")]
 impl NautilusPreviewer {
     async fn show_file(&self, file_uri: String, parent_xid: i32, close_if_shown: bool) {
-        // ParentXid и CloseIfShown пока не используем: окно одно и всегда поверх.
-        let _ = (parent_xid, close_if_shown);
+        // parent_xid понадобится для transient-окна на X11 (см. README).
+        let _ = parent_xid;
 
-        if let Some(request) = uri_to_request(&file_uri) {
-            let _ = self.app.emit(EVENT_OPEN, request);
+        let Some(request) = uri_to_request(&file_uri) else {
+            return;
+        };
+
+        let should_close = self
+            .app
+            .state::<AppState>()
+            .should_close_instead(Path::new(&request.path), close_if_shown);
+
+        if should_close {
+            if let Some(window) = self.app.get_webview_window("main") {
+                let _ = window.hide();
+            }
+            let _ = self.app.emit(EVENT_CLOSE, ());
+            return;
         }
+
+        let _ = self.app.emit(EVENT_OPEN, request);
         focus(&self.app);
     }
 }

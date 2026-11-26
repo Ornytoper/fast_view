@@ -32,6 +32,13 @@ impl OpenRequest {
     }
 }
 
+/// Запуск в фоне как D-Bus-превьюер: окно скрыто до первого ShowFile.
+pub fn daemon_mode(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|arg| arg == "--daemon" || arg == "--previewer-daemon")
+}
+
 /// `fastview [--preview] <path>`; неизвестные флаги пропускаются.
 pub fn parse_target(args: &[String]) -> Option<OpenRequest> {
     let mut iter = args.iter().skip(1);
@@ -89,6 +96,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let target = parse_target(&args(&["--verbose", tmp.path().to_str().unwrap()])).unwrap();
         assert!(target.is_dir);
+    }
+
+    #[test]
+    fn detects_daemon_mode() {
+        assert!(daemon_mode(&args(&["--daemon"])));
+        assert!(daemon_mode(&args(&["--previewer-daemon"])));
+        assert!(!daemon_mode(&args(&["--preview", "/tmp"])));
     }
 
     #[test]

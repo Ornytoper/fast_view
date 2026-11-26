@@ -1,5 +1,3 @@
-import type { Entry } from "./types";
-
 export function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -7,24 +5,26 @@ export function formatSize(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
-const dateFormat = new Intl.DateTimeFormat("ru-RU", {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
 
-export function formatDate(ms: number | null): string {
-  if (ms === null) return "—";
-  return dateFormat.format(new Date(ms));
+function formatter(locale: string): Intl.DateTimeFormat {
+  let instance = dateFormats.get(locale);
+  if (!instance) {
+    instance = new Intl.DateTimeFormat(locale, {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    dateFormats.set(locale, instance);
+  }
+  return instance;
 }
 
-export function describeType(entry: Entry | undefined): string {
-  if (!entry) return "—";
-  if (entry.isDir) return "Папка";
-  if (!entry.ext) return "Файл";
-  return entry.ext.toUpperCase();
+export function formatDate(ms: number | null, locale = "ru-RU"): string {
+  if (ms === null) return "—";
+  return formatter(locale).format(new Date(ms));
 }
 
 export function parentDir(path: string): string {

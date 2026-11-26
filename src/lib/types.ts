@@ -101,6 +101,13 @@ export type PreviewPayload =
   | PdfPreview
   | UnsupportedPreview;
 
+export type Settings = {
+  sortKey: "name" | "size" | "modified";
+  sortDesc: boolean;
+  showHidden: boolean;
+  locale: string;
+};
+
 export type Bootstrap = {
   dir: string;
   file: string | null;

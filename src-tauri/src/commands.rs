@@ -18,6 +18,7 @@ use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 use crate::cli;
 use crate::office::Office;
 use crate::pdf::PdfPages;
+use crate::settings::Settings;
 use crate::state::AppState;
 use crate::watcher::DirWatcher;
 
@@ -353,6 +354,27 @@ fn file_url(path: &Path) -> String {
     let path = path.to_string_lossy();
     let encoded = utf8_percent_encode(&path, NON_ALPHANUMERIC);
     format!("fastview://localhost/?p={encoded}")
+}
+
+#[tauri::command]
+pub fn get_settings() -> Settings {
+    Settings::load()
+}
+
+#[tauri::command]
+pub fn set_settings(settings: Settings) -> Result<(), String> {
+    settings.normalized().save()
+}
+
+/// Превращает путь из drag&drop в запрос на открытие.
+#[tauri::command]
+pub fn resolve_path(state: State<'_, AppState>, path: String) -> Result<cli::OpenRequest, String> {
+    let request = cli::OpenRequest::from_path(Path::new(&path), true)
+        .ok_or_else(|| format!("path not found: {path}"))?;
+    if let Some(dir) = request.dir() {
+        state.allow(&dir);
+    }
+    Ok(request)
 }
 
 #[tauri::command]

@@ -1,0 +1,131 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+const SORT_KEYS: &[&str] = &["name", "size", "modified"];
+const LOCALES: &[&str] = &["", "ru", "en"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub sort_key: String,
+    pub sort_desc: bool,
+    pub show_hidden: bool,
+    pub locale: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sort_key: "name".into(),
+            sort_desc: false,
+            show_hidden: false,
+            locale: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        Self::load_from(&Self::path()).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok().map(Self::normalized)
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&Self::path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, json).map_err(|e| e.to_string())?;
+        fs::rename(&temporary, path).map_err(|e| e.to_string())
+    }
+
+    pub fn normalized(mut self) -> Self {
+        if !SORT_KEYS.contains(&self.sort_key.as_str()) {
+            self.sort_key = "name".into();
+        }
+        if !LOCALES.contains(&self.locale.as_str()) {
+            self.locale.clear();
+        }
+        self
+    }
+
+    pub fn path() -> PathBuf {
+        config_dir().join("fastview").join("settings.json")
+    }
+}
+
+fn config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_keeps_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fastview/settings.json");
+
+        let settings = Settings {
+            sort_key: "size".into(),
+            sort_desc: true,
+            show_hidden: true,
+            locale: "en".into(),
+        };
+        settings.save_to(&path).unwrap();
+
+        assert_eq!(Settings::load_from(&path), Some(settings));
+    }
+
+    #[test]
+    fn broken_file_falls_back_to_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, "{not json").unwrap();
+        assert_eq!(Settings::load_from(&path), None);
+    }
+
+    #[test]
+    fn invalid_values_are_normalized() {
+        let settings = Settings {
+            sort_key: "nonsense".into(),
+            sort_desc: false,
+            show_hidden: false,
+            locale: "de".into(),
+        }
+        .normalized();
+
+        assert_eq!(settings.sort_key, "name");
+        assert_eq!(settings.locale, "");
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        std::fs::write(&path, r#"{"sortKey":"modified"}"#).unwrap();
+
+        let loaded = Settings::load_from(&path).unwrap();
+        assert_eq!(loaded.sort_key, "modified");
+        assert_eq!(loaded.locale, "");
+        assert!(!loaded.show_hidden);
+    }
+}

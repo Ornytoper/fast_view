@@ -4,8 +4,8 @@
 
 ## Статус
 
-Шаг 6: офисные документы через LibreOffice, PDF, таблицы, архивы,
-HTML в песочнице и шрифты.
+Шаг 7: интеграция с Nautilus и Dolphin, настройки, ru/en, drag&drop
+и daemon-режим для D-Bus-активации.
 
 ## Разработка
 
@@ -100,12 +100,45 @@ refused». Для такого запуска нужен `npm run tauri dev`; st
 - Миниатюры картинок отдаются протоколом `fastview://…&thumb=48`
   (декодирование и resize на стороне Rust).
 
+## Интеграция с файловыми менеджерами
+
+    npm run tauri build -- --no-bundle
+    ./scripts/install-integration.sh
+
+Скрипт ставит в `~/.local/share`:
+
+- `dbus-1/services/org.gnome.NautilusPreviewer.service` с `Exec=<bin> --daemon`
+  (D-Bus сам запустит fastview при первом Space в Nautilus);
+- `kio/servicemenus/fastview.desktop` — пункт «fastview → Быстрый просмотр»
+  в Dolphin.
+
+Поведение: Space открывает наше окно на выбранном файле, повторный Space
+(`closeIfShown=true`) скрывает его. `--daemon` стартует скрыто и показывает
+окно только по вызову ShowFile.
+
+Откат: `./scripts/install-integration.sh --uninstall` (возвращает системный
+Sushi — user-level сервис имеет приоритет над `/usr/share`).
+
+## Настройки
+
+`~/.config/fastview/settings.json`:
+
+- `sortKey` / `sortDesc` — сортировка списка;
+- `showHidden` — показывать скрытые файлы (кнопка «Скрытые»);
+- `locale` — `ru`/`en` (кнопка EN/RU), пусто — по языку системы.
+
+Изменения сохраняются автоматически. Язык влияет на интерфейс, подсказки,
+даты и формат размеров. Drag&drop файла или папки в окно открывает её.
+
 ## D-Bus
 
 Пока fastview запущен, он занимает имя `org.gnome.NautilusPreviewer`,
 поэтому Space в Nautilus должен открывать наше окно вместо Sushi.
 Если fastview не запущен, D-Bus активирует штатный Sushi — постоянный
 перехват потребует установки своего `.service`-файла (шаг выпуска).
+
+`parent_xid` пока не используется: transient-окно к Nautilus не реализовано
+(на Wayland его нет, на X11 потребуется `WM_TRANSIENT_FOR`).
 
 Проверка сервиса вручную:
 

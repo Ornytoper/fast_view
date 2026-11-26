@@ -18,6 +18,7 @@ pub struct AppState {
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
+    last_shown: Mutex<Option<PathBuf>>,
     cache_dir: PathBuf,
     office_lock: Arc<Mutex<()>>,
 }
@@ -40,6 +41,7 @@ impl Default for AppState {
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
+            last_shown: Mutex::new(None),
             cache_dir,
             office_lock: Arc::new(Mutex::new(())),
         }
@@ -89,6 +91,19 @@ impl AppState {
         self.generation.clone()
     }
 
+    /// Sushi-семантика: Space на уже показанном файле закрывает окно.
+    pub fn should_close_instead(&self, path: &Path, close_if_shown: bool) -> bool {
+        let mut last = self.last_shown.lock().unwrap();
+
+        if close_if_shown && last.as_deref() == Some(path) {
+            *last = None;
+            return true;
+        }
+
+        *last = Some(path.to_path_buf());
+        false
+    }
+
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
@@ -122,6 +137,25 @@ mod tests {
         state.begin_preview();
         state.begin_preview();
         assert_eq!(handle.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn second_show_request_closes_the_window() {
+        let state = AppState::default();
+        let path = Path::new("/tmp/photo.png");
+
+        assert!(!state.should_close_instead(path, false));
+        assert!(state.should_close_instead(path, true));
+
+        // После закрытия следующий Space снова открывает.
+        assert!(!state.should_close_instead(path, true));
+    }
+
+    #[test]
+    fn different_file_is_not_closed() {
+        let state = AppState::default();
+        assert!(!state.should_close_instead(Path::new("/tmp/a.png"), false));
+        assert!(!state.should_close_instead(Path::new("/tmp/b.png"), true));
     }
 
     #[test]

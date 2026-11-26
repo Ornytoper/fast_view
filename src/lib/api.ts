@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Bootstrap, Entry, PreviewPayload } from "./types";
+import type { Bootstrap, Entry, OpenRequest, PreviewPayload, Settings } from "./types";
 
 export const bootstrap = () => invoke<Bootstrap>("bootstrap");
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
@@ -11,3 +11,8 @@ export const hexPreview = (path: string) =>
   invoke<PreviewPayload>("hex_preview", { path });
 export const openExternal = (path: string) =>
   invoke<void>("open_external", { path });
+export const getSettings = () => invoke<Settings>("get_settings");
+export const setSettings = (settings: Settings) =>
+  invoke<void>("set_settings", { settings });
+export const resolvePath = (path: string) =>
+  invoke<OpenRequest>("resolve_path", { path });

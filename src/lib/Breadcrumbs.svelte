@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "./i18n";
+
   let {
     dir,
     onnavigate,
@@ -26,7 +28,7 @@
   }
 </script>
 
-<nav class="breadcrumbs" aria-label="Путь">
+<nav class="breadcrumbs" aria-label={$t("path")}>
   <button class="crumb" title="/" onclick={(event) => go(event, "/")}>/</button>
   {#each crumbs as crumb (crumb.path)}
     <span class="sep">›</span>

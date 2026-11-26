@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { describeType, formatDate, formatSize } from "./format";
+  import { formatDate, formatSize } from "./format";
+  import { dateLocale, locale, t } from "./i18n";
   import type { Entry } from "./types";
 
   let {
@@ -9,14 +10,24 @@
     entry: Entry | undefined;
     count: number;
   } = $props();
+
+  const typeLabel = $derived(
+    !entry
+      ? "—"
+      : entry.isDir
+        ? $t("folder")
+        : entry.ext
+          ? entry.ext.toUpperCase()
+          : $t("file"),
+  );
 </script>
 
 <footer class="statusbar">
   <span class="status-name" title={entry?.path ?? ""}>{entry?.name ?? "—"}</span>
-  <span class="status-meta">{describeType(entry)}</span>
+  <span class="status-meta">{typeLabel}</span>
   {#if entry && !entry.isDir}
     <span class="status-meta">{formatSize(entry.size)}</span>
   {/if}
-  <span class="status-meta">{formatDate(entry?.modifiedMs ?? null)}</span>
-  <span class="status-count">{count} объектов</span>
+  <span class="status-meta">{formatDate(entry?.modifiedMs ?? null, dateLocale($locale))}</span>
+  <span class="status-count">{count} {$t("items")}</span>
 </footer>

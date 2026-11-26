@@ -1,26 +1,31 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Breadcrumbs from "$lib/Breadcrumbs.svelte";
   import FileList from "$lib/FileList.svelte";
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
   import {
     bootstrap,
+    getSettings,
     hexPreview,
     listDir,
     openExternal,
     prefetch,
     preview as fetchPreview,
+    resolvePath,
+    setSettings,
   } from "$lib/api";
   import { parentDir } from "$lib/format";
   import {
-    SORT_LABELS,
-    filterEntries,
-    sortEntries,
-    type SortKey,
-  } from "$lib/list";
-  import type { Entry, OpenRequest, PreviewState } from "$lib/types";
+    detectLocale,
+    locale,
+    t,
+    type Locale,
+  } from "$lib/i18n";
+  import { filterEntries, sortEntries, type SortKey } from "$lib/list";
+  import type { Entry, OpenRequest, PreviewState, Settings } from "$lib/types";
 
   let dir = $state("");
   let entries = $state<Entry[]>([]);
@@ -31,10 +36,13 @@
   let query = $state("");
   let sortKey = $state<SortKey>("name");
   let sortDesc = $state(false);
+  let showHidden = $state(false);
+  let localePref = $state("");
   let searchInput = $state<HTMLInputElement | null>(null);
   let dirRequestId = 0;
   let previewRequestId = 0;
   let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -49,14 +57,45 @@
 
   let binaryChoice = $state<"open" | "hex" | null>(readBinaryChoice());
 
-  const filtered = $derived(
-    sortEntries(filterEntries(entries, query), sortKey, sortDesc),
-  );
+  function visible(list: Entry[]): Entry[] {
+    const base = showHidden
+      ? list
+      : list.filter((entry) => !entry.name.startsWith("."));
+    return sortEntries(filterEntries(base, query), sortKey, sortDesc);
+  }
+
+  const filtered = $derived(visible(entries));
   const current = $derived(filtered[selected]);
   const previewOpen = $derived(preview.status !== "closed");
+  const sortOptions = $derived([
+    { key: "name" as SortKey, label: $t("sortName") },
+    { key: "size" as SortKey, label: $t("sortSize") },
+    { key: "modified" as SortKey, label: $t("sortModified") },
+  ]);
 
-  function viewOf(list: Entry[]): Entry[] {
-    return sortEntries(filterEntries(list, query), sortKey, sortDesc);
+  function applySettings(config: Settings) {
+    sortKey = config.sortKey;
+    sortDesc = config.sortDesc;
+    showHidden = config.showHidden;
+    localePref = config.locale;
+    locale.set(
+      config.locale === "ru" || config.locale === "en"
+        ? config.locale
+        : detectLocale(),
+    );
+  }
+
+  function persistSettings() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      void setSettings({
+        sortKey,
+        sortDesc,
+        showHidden,
+        locale: localePref,
+      }).catch(() => {});
+    }, 300);
   }
 
   async function loadDir(path: string, selectPath?: string, openAfter = false) {
@@ -68,7 +107,7 @@
       if (id !== dirRequestId) return;
       entries = list;
       dir = path;
-      const view = viewOf(list);
+      const view = visible(list);
       const index = selectPath
         ? view.findIndex((entry) => entry.path === selectPath)
         : -1;
@@ -91,7 +130,7 @@
       const list = await listDir(dir);
       if (id !== dirRequestId) return;
       entries = list;
-      const view = viewOf(list);
+      const view = visible(list);
       const index = keepPath
         ? view.findIndex((entry) => entry.path === keepPath)
         : -1;
@@ -115,7 +154,7 @@
           mime: "inode/directory",
           binary: false,
           size: 0,
-          reason: "Папка — Enter, чтобы открыть (сетка превью появится позже)",
+          reason: $t("folderReason"),
         },
       };
       return;
@@ -262,10 +301,29 @@
       sortDesc = false;
     }
     selected = 0;
+    persistSettings();
     if (previewOpen) {
       const first = filtered[0];
       if (first) void openPreviewFor(first);
     }
+  }
+
+  function toggleHidden() {
+    showHidden = !showHidden;
+    selected = 0;
+    persistSettings();
+    if (previewOpen) {
+      const first = filtered[0];
+      if (first) void openPreviewFor(first);
+      else closePreview();
+    }
+  }
+
+  function toggleLocale() {
+    const next: Locale = $locale === "ru" ? "en" : "ru";
+    localePref = next;
+    locale.set(next);
+    persistSettings();
   }
 
   function focusSearch() {
@@ -375,6 +433,10 @@
       void handleOpenRequest(event.payload);
     });
 
+    const unlistenClose = listen("close-request", () => {
+      closePreview();
+    });
+
     const unlistenDir = listen("dir-changed", () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
@@ -383,9 +445,27 @@
       }, 200);
     });
 
+    const unlistenDrop = getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type !== "drop") return;
+      const path = event.payload.paths[0];
+      if (!path) return;
+      void (async () => {
+        try {
+          const request = await resolvePath(path);
+          await handleOpenRequest(request);
+        } catch (e) {
+          listError = String(e);
+        }
+      })();
+    });
+
     (async () => {
       try {
-        const initial = await bootstrap();
+        const [initial, config] = await Promise.all([
+          bootstrap(),
+          getSettings().catch(() => null),
+        ]);
+        if (config) applySettings(config);
         await loadDir(initial.dir, initial.file ?? undefined, initial.openPreview);
       } catch (e) {
         listError = String(e);
@@ -395,8 +475,11 @@
     return () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       if (prefetchTimer) clearTimeout(prefetchTimer);
+      if (saveTimer) clearTimeout(saveTimer);
       void unlistenOpen.then((off) => off());
+      void unlistenClose.then((off) => off());
       void unlistenDir.then((off) => off());
+      void unlistenDrop.then((off) => off());
     };
   });
 </script>
@@ -412,7 +495,7 @@
           <button
             class="up"
             type="button"
-            title="Наверх (Backspace)"
+            title={$t("up")}
             onclick={(event) => {
               (event.currentTarget as HTMLElement).blur();
               goUp();
@@ -423,25 +506,44 @@
           <input
             class="search"
             type="search"
-            placeholder="Поиск (/ )"
-            aria-label="Поиск по имени"
+            placeholder={$t("search")}
+            aria-label={$t("search")}
             bind:this={searchInput}
             value={query}
             oninput={(event) => updateQuery((event.currentTarget as HTMLInputElement).value)}
             onkeydown={onSearchKeydown}
           />
-          <div class="sort" role="group" aria-label="Сортировка">
-            {#each Object.entries(SORT_LABELS) as [key, label] (key)}
+          <button
+            type="button"
+            class="toggle"
+            class:active={showHidden}
+            title={$t("hidden")}
+            onclick={(event) => {
+              (event.currentTarget as HTMLElement).blur();
+              toggleHidden();
+            }}>{$t("hidden")}</button
+          >
+          <div class="sort" role="group" aria-label={$t("sortName")}>
+            {#each sortOptions as option (option.key)}
               <button
                 type="button"
-                class:active={sortKey === key}
+                class:active={sortKey === option.key}
                 onclick={(event) => {
                   (event.currentTarget as HTMLElement).blur();
-                  setSort(key as SortKey);
-                }}>{label}{sortKey === key ? (sortDesc ? " ↓" : " ↑") : ""}</button
+                  setSort(option.key);
+                }}>{option.label}{sortKey === option.key ? (sortDesc ? " ↓" : " ↑") : ""}</button
               >
             {/each}
           </div>
+          <button
+            type="button"
+            class="toggle lang"
+            title={$t("language")}
+            onclick={(event) => {
+              (event.currentTarget as HTMLElement).blur();
+              toggleLocale();
+            }}>{$locale === "ru" ? "EN" : "RU"}</button
+          >
         </div>
       </header>
       {#if listError}

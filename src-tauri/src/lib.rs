@@ -4,6 +4,7 @@ mod dbus;
 mod office;
 mod pdf;
 mod protocol;
+mod settings;
 mod state;
 mod watcher;
 
@@ -19,6 +20,7 @@ pub fn run() {
                 let _ = app.emit(dbus::EVENT_OPEN, request);
             }
             if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -27,6 +29,14 @@ pub fn run() {
         .manage(DirWatcher::default())
         .setup(|app| {
             dbus::spawn(app.handle().clone());
+
+            let args: Vec<String> = std::env::args().collect();
+            if cli::daemon_mode(&args)
+                && let Some(window) = app.get_webview_window("main")
+            {
+                let _ = window.hide();
+            }
+
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol("fastview", |ctx, request, responder| {
@@ -41,7 +51,10 @@ pub fn run() {
             commands::preview,
             commands::prefetch,
             commands::hex_preview,
-            commands::open_external
+            commands::open_external,
+            commands::get_settings,
+            commands::set_settings,
+            commands::resolve_path
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

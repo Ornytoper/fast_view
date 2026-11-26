@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=all/allfiles;inode/directory;
+Actions=fastviewPreview;
+X-KDE-Submenu=fastview
+
+[Desktop Action fastviewPreview]
+Name=Quick preview (fastview)
+Name[ru]=Быстрый просмотр (fastview)
+Icon=preview
+Exec=@BIN@ --preview %f
