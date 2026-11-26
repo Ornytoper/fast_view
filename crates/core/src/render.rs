@@ -63,6 +63,11 @@ pub enum RenderedPreview {
         mime: String,
         size: u64,
     },
+    Media {
+        mime: String,
+        size: u64,
+        video: bool,
+    },
     Pdf {
         pages: Vec<PathBuf>,
         page_count: u32,
@@ -101,7 +106,7 @@ impl RenderedPreview {
                     .sum::<usize>()
                     + 64
             }
-            Self::Html { .. } | Self::Font { .. } => 256,
+            Self::Html { .. } | Self::Font { .. } | Self::Media { .. } => 256,
             Self::Pdf { pages, .. } => pages.len() * 64 + 128,
             Self::Unsupported { reason, mime, .. } => reason.len() + mime.len() + 64,
         }
@@ -155,6 +160,7 @@ struct TableRenderer;
 struct ArchiveRenderer;
 struct HtmlRenderer;
 struct FontRenderer;
+struct MediaRenderer;
 struct PdfRenderer;
 struct OfficeRenderer;
 struct FallbackRenderer;
@@ -317,6 +323,29 @@ impl Renderer for FontRenderer {
     }
 }
 
+impl Renderer for MediaRenderer {
+    fn name(&self) -> &'static str {
+        "media"
+    }
+
+    fn supports(&self, class: &Classification) -> bool {
+        matches!(class.kind, FileKind::Audio | FileKind::Video)
+    }
+
+    fn render(
+        &self,
+        path: &Path,
+        class: &Classification,
+        _ctx: &RenderContext<'_>,
+    ) -> Result<RenderedPreview, String> {
+        Ok(RenderedPreview::Media {
+            mime: class.mime.clone(),
+            size: file_size(path),
+            video: class.kind == FileKind::Video,
+        })
+    }
+}
+
 impl Renderer for PdfRenderer {
     fn name(&self) -> &'static str {
         "pdf"
@@ -419,18 +448,20 @@ static TABLE_RENDERER: TableRenderer = TableRenderer;
 static ARCHIVE_RENDERER: ArchiveRenderer = ArchiveRenderer;
 static HTML_RENDERER: HtmlRenderer = HtmlRenderer;
 static FONT_RENDERER: FontRenderer = FontRenderer;
+static MEDIA_RENDERER: MediaRenderer = MediaRenderer;
 static PDF_RENDERER: PdfRenderer = PdfRenderer;
 static OFFICE_RENDERER: OfficeRenderer = OfficeRenderer;
 static FALLBACK_RENDERER: FallbackRenderer = FallbackRenderer;
 
 pub fn renderers() -> &'static [&'static dyn Renderer] {
-    static RENDERERS: [&dyn Renderer; 8] = [
+    static RENDERERS: [&dyn Renderer; 9] = [
         &TEXT_RENDERER,
         &IMAGE_RENDERER,
         &TABLE_RENDERER,
         &ARCHIVE_RENDERER,
         &HTML_RENDERER,
         &FONT_RENDERER,
+        &MEDIA_RENDERER,
         &PDF_RENDERER,
         &OFFICE_RENDERER,
     ];
@@ -576,6 +607,25 @@ mod tests {
                 assert_eq!(page_count, 3);
                 assert!(truncated_pages);
             }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn video_and_audio_use_media_renderer() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let video = tmp.path().join("clip.mp4");
+        std::fs::write(&video, b"\x00\x00\x00\x18ftypmp42").unwrap();
+        match render_preview(&video, &RenderContext::default()).unwrap() {
+            RenderedPreview::Media { video: true, .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let audio = tmp.path().join("tone.mp3");
+        std::fs::write(&audio, b"ID3\x04\x00\x00").unwrap();
+        match render_preview(&audio, &RenderContext::default()).unwrap() {
+            RenderedPreview::Media { video: false, .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }

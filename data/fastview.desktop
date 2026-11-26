@@ -1,0 +1,12 @@
+[Desktop Entry]
+Categories={{categories}}
+Comment={{comment}}
+Exec={{exec}} %F
+Icon={{icon}}
+Name={{name}}
+Terminal=false
+Type=Application
+StartupNotify=true
+StartupWMClass=fastview
+MimeType=inode/directory;
+Keywords=preview;file;viewer;space;

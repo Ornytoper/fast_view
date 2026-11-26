@@ -132,6 +132,12 @@ pub enum PreviewPayload {
         mime: String,
         size: u64,
     },
+    Media {
+        url: String,
+        mime: String,
+        size: u64,
+        video: bool,
+    },
     Pdf {
         pages: Vec<String>,
         page_count: u32,
@@ -321,6 +327,12 @@ fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
             url: file_url(path),
             mime,
             size,
+        },
+        RenderedPreview::Media { mime, size, video } => PreviewPayload::Media {
+            url: file_url(path),
+            mime,
+            size,
+            video,
         },
         RenderedPreview::Pdf {
             pages,

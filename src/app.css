@@ -513,3 +513,17 @@ button {
 .tools-row {
   flex-wrap: wrap;
 }
+
+.media-video {
+  display: block;
+  max-width: 100%;
+  max-height: calc(100vh - 200px);
+  margin: 0 auto;
+  border-radius: 6px;
+  background: #000;
+}
+
+.media-audio {
+  width: 100%;
+  margin-top: 12px;
+}

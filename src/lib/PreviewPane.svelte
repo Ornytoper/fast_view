@@ -158,6 +158,14 @@
         title={`HTML: ${view.entry.name}`}
       ></iframe>
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)} · sandbox</p>
+    {:else if view.status === "open" && view.payload.kind === "media"}
+      {#if view.payload.video}
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video class="media-video" src={view.payload.url} controls preload="metadata"></video>
+      {:else}
+        <audio class="media-audio" src={view.payload.url} controls preload="metadata"></audio>
+      {/if}
+      <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
     {:else if view.status === "open" && view.payload.kind === "font"}
       <div class="font-sample">
         <p class="font-line" style="font-size: 32px">

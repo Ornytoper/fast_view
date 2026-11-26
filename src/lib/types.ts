@@ -73,6 +73,14 @@ export type FontPreview = {
   size: number;
 };
 
+export type MediaPreview = {
+  kind: "media";
+  url: string;
+  mime: string;
+  size: number;
+  video: boolean;
+};
+
 export type PdfPreview = {
   kind: "pdf";
   pages: string[];
@@ -98,6 +106,7 @@ export type PreviewPayload =
   | ArchivePreview
   | HtmlPreview
   | FontPreview
+  | MediaPreview
   | PdfPreview
   | UnsupportedPreview;
 

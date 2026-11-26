@@ -4,8 +4,49 @@
 
 ## Статус
 
-Шаг 7: интеграция с Nautilus и Dolphin, настройки, ru/en, drag&drop
-и daemon-режим для D-Bus-активации.
+Версия 1.0: просмотр файлов по Space, каталог, текст/код, изображения,
+PDF, офис, таблицы, архивы, шрифты, hex, настройки, ru/en,
+интеграция с Nautilus и Dolphin.
+
+## Установка
+
+Готовые пакеты: `.deb` и `.AppImage` (см. релизы GitHub).
+
+    sudo apt install ./fastview_1.0.0_amd64.deb
+    # или
+    chmod +x fastview_1.0.0_amd64.AppImage
+    ./fastview_1.0.0_amd64.AppImage ~/Downloads
+
+Зависимости: `libwebkit2gtk-4.1-0`, `libgtk-3-0`.
+Рекомендуются: `libreoffice-core` (офис→PDF) и `poppler-utils` (PDF-страницы).
+
+Примечания по пакетам:
+
+- `.deb` тянет `libwebkit2gtk-4.1-0` и `libgtk-3-0`; LibreOffice и poppler —
+  рекомендации, без них офис/PDF покажут подсказку.
+- `.AppImage` несёт WebKit и GStreamer внутри (~85 МБ), поэтому работает на
+  любом дистрибутиве; системные `soffice`/`pdftoppm` всё равно нужны.
+  Для видео/аудио в AppImage могут понадобиться системные
+  `gstreamer1.0-plugins-base/good` — с `.deb` используется системный WebKit.
+- D-Bus-сервис намеренно не ставится пакетом, чтобы не перезаписывать файл
+  Sushi; интеграция включается пользовательским скриптом ниже.
+
+Интеграция с файловыми менеджерами (Space в Nautilus, меню Dolphin):
+
+    ./scripts/install-integration.sh /usr/bin/fastview
+    ./scripts/install-integration.sh --uninstall
+
+## Сборка релиза
+
+    npm run tauri build
+    # target/release/bundle/deb/*.deb
+    # target/release/bundle/appimage/*.AppImage
+
+Тег `v*` запускает `.github/workflows/release.yml`: проверки, сборка пакетов
+и черновик GitHub-релиза.
+
+    git tag v1.0.0
+    git push origin v1.0.0
 
 ## Разработка
 
