@@ -15,6 +15,7 @@
     getSettings,
     hexPreview,
     listDir,
+    mediaUrl,
     openExternal,
     pastePaths,
     prefetch,
@@ -34,6 +35,7 @@
   import {
     ICON_SIZES,
     filterEntries,
+    isVideo,
     nearestIconSize,
     sortEntries,
     type SortKey,
@@ -70,6 +72,11 @@
   let menu = $state<{ index: number; x: number; y: number } | null>(null);
   let notice = $state<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverPreview = $state<{ entry: Entry; url: string; x: number; y: number } | null>(
+    null,
+  );
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let hoverRequest = 0;
 
   type Dialog =
     | { kind: "extract"; entry: Entry; result: ExtractResult | null }
@@ -159,6 +166,7 @@
   ) {
     const id = ++dirRequestId;
     listError = null;
+    clearHover();
     if (previewOpen) closePreview();
     try {
       const list = await listDir(path);
@@ -290,6 +298,7 @@
 
   function select(index: number) {
     if (index < 0 || index >= filtered.length) return;
+    clearHover();
     selected = index;
     if (previewOpen) void openPreviewFor(filtered[index]);
   }
@@ -420,6 +429,45 @@
     persistSettings();
   }
 
+  function clearHover() {
+    if (hoverTimer) {
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    hoverRequest++;
+    hoverPreview = null;
+  }
+
+  function onRowHover(entry: Entry, event: MouseEvent) {
+    if (!isVideo(entry)) return;
+    clearHover();
+
+    const x = Math.min(event.clientX + 24, Math.max(12, window.innerWidth - 348));
+    const y = Math.min(
+      Math.max(event.clientY - 36, 12),
+      Math.max(12, window.innerHeight - 232),
+    );
+    const id = ++hoverRequest;
+
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      void (async () => {
+        try {
+          const url = await mediaUrl(entry.path);
+          if (id !== hoverRequest || !url) return;
+          hoverPreview = { entry, url, x, y };
+        } catch {
+          // hover-превью не критично — молча пропускаем
+        }
+      })();
+    }, 350);
+  }
+
+  function onRowHoverEnd(entry: Entry) {
+    if (hoverPreview?.entry.path !== entry.path && !hoverTimer) return;
+    clearHover();
+  }
+
   function showNotice(message: string) {
     notice = message;
     if (noticeTimer) clearTimeout(noticeTimer);
@@ -431,6 +479,7 @@
 
   function openMenu(index: number, event: MouseEvent) {
     event.preventDefault();
+    clearHover();
     selected = index;
     menu = {
       index,
@@ -858,6 +907,7 @@
       if (prefetchTimer) clearTimeout(prefetchTimer);
       if (saveTimer) clearTimeout(saveTimer);
       if (noticeTimer) clearTimeout(noticeTimer);
+      if (hoverTimer) clearTimeout(hoverTimer);
       void unlistenOpen.then((off) => off());
       void unlistenClose.then((off) => off());
       void unlistenDir.then((off) => off());
@@ -990,6 +1040,9 @@
         onselect={select}
         onactivate={activate}
         onmenu={openMenu}
+        onhover={onRowHover}
+        onhoverend={onRowHoverEnd}
+        onlistscroll={clearHover}
       />
     </aside>
 
@@ -1009,6 +1062,17 @@
 
   {#if notice}
     <div class="notice">{notice}</div>
+  {/if}
+
+  {#if hoverPreview}
+    <div
+      class="hover-video"
+      style={`left: ${hoverPreview.x}px; top: ${hoverPreview.y}px`}
+    >
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video src={hoverPreview.url} autoplay muted loop playsinline></video>
+      <span class="hover-video-name">{hoverPreview.entry.name}</span>
+    </div>
   {/if}
 </div>
 

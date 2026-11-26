@@ -7,7 +7,7 @@ use std::{
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use fastview_core::classify::classify;
+use fastview_core::classify::{FileKind, classify};
 use fastview_core::formats::{ArchiveData, TableData};
 use fastview_core::listing::Entry;
 use fastview_core::listing::list_dir as core_list_dir;
@@ -668,6 +668,23 @@ pub fn resolve_path(state: State<'_, AppState>, path: String) -> Result<cli::Ope
         state.allow(&dir);
     }
     Ok(request)
+}
+
+/// URL для hover-превью видео. Возвращает None для не-видео.
+#[tauri::command]
+pub fn media_url(state: State<'_, AppState>, path: String) -> Result<Option<String>, String> {
+    let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !state.is_allowed(&canonical) {
+        return Err("path outside opened folder".into());
+    }
+
+    let head = read_head(&canonical, 8192).map_err(|e| e.to_string())?;
+    let classification = classify(&canonical, &head, false);
+    if classification.kind != FileKind::Video {
+        return Ok(None);
+    }
+
+    Ok(state.media_url(&canonical))
 }
 
 #[tauri::command]

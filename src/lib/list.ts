@@ -54,6 +54,12 @@ export function filterEntries(entries: Entry[], query: string): Entry[] {
   );
 }
 
+const VIDEO_EXTS = new Set(["mp4", "webm", "mkv", "mov", "avi", "m4v"]);
+
+export function isVideo(entry: Entry): boolean {
+  return !entry.isDir && !!entry.ext && VIDEO_EXTS.has(entry.ext);
+}
+
 const THUMB_EXTS = new Set([
   "png",
   "jpg",

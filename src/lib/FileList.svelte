@@ -14,6 +14,9 @@
     onselect,
     onactivate,
     onmenu,
+    onhover,
+    onhoverend,
+    onlistscroll,
   }: {
     entries: Entry[];
     selected: number;
@@ -21,6 +24,9 @@
     onselect: (index: number) => void;
     onactivate: (entry: Entry) => void;
     onmenu: (index: number, event: MouseEvent) => void;
+    onhover: (entry: Entry, event: MouseEvent) => void;
+    onhoverend: (entry: Entry) => void;
+    onlistscroll: () => void;
   } = $props();
 
   const rowHeight = $derived(Math.max(28, iconSize + 8));
@@ -125,6 +131,7 @@
   bind:this={viewport}
   onscroll={(event) => {
     scrollTop = (event.currentTarget as HTMLElement).scrollTop;
+    onlistscroll();
   }}
 >
   <div class="list-inner" style={`height: ${entries.length * rowHeight}px`}>
@@ -141,6 +148,8 @@
         onclick={() => onselect(index)}
         ondblclick={() => onactivate(entry)}
         oncontextmenu={(event) => onmenu(index, event)}
+        onmouseenter={(event) => onhover(entry, event)}
+        onmouseleave={() => onhoverend(entry)}
         onkeydown={(event) => {
           if (event.key === "Enter") onselect(index);
         }}

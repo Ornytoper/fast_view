@@ -732,3 +732,32 @@ button {
   background: transparent;
   cursor: default;
 }
+
+.hover-video {
+  position: fixed;
+  z-index: 35;
+  width: 320px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #000;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 50%);
+  pointer-events: none;
+}
+
+.hover-video video {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.hover-video-name {
+  display: block;
+  overflow: hidden;
+  padding: 4px 8px;
+  background: #1b1e24;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

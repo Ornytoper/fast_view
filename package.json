@@ -1,6 +1,6 @@
 {
   "name": "fastview",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Quick file preview for Linux",
   "type": "module",
   "scripts": {
