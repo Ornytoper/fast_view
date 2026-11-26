@@ -1,6 +1,8 @@
 mod cli;
 mod commands;
 mod dbus;
+mod office;
+mod pdf;
 mod protocol;
 mod state;
 mod watcher;

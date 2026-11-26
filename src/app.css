@@ -374,3 +374,112 @@ button {
   font-size: 12px;
   white-space: pre;
 }
+
+.table-wrap {
+  overflow: auto;
+  max-height: calc(100vh - 220px);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.table-wrap th,
+.table-wrap td {
+  max-width: 320px;
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-wrap th {
+  position: sticky;
+  top: 0;
+  background: #232833;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.table-wrap td {
+  color: #c8ccd4;
+}
+
+.archive {
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+}
+
+.archive li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.archive li.dir .arc-name {
+  color: var(--accent);
+}
+
+.arc-name {
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  align-items: center;
+}
+
+.pdf-page {
+  max-width: 100%;
+  margin: 0;
+}
+
+.pdf-page img {
+  display: block;
+  max-width: 100%;
+  margin: 0 auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
+}
+
+.pdf-page figcaption {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+
+.html-frame {
+  width: 100%;
+  height: calc(100vh - 220px);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.font-sample {
+  font-family: "fastview-preview", system-ui, sans-serif;
+}
+
+.font-line {
+  margin: 0 0 10px;
+  line-height: 1.35;
+  word-break: break-word;
+}

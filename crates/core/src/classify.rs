@@ -12,7 +12,10 @@ pub enum FileKind {
     Audio,
     Video,
     Archive,
+    Table,
     Office,
+    Html,
+    Font,
     Binary,
     Unknown,
 }
@@ -25,9 +28,10 @@ pub struct Classification {
     pub binary: bool,
 }
 
-const OFFICE_EXTS: &[&str] = &[
-    "doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp",
-];
+const OFFICE_EXTS: &[&str] = &["doc", "docx", "odt", "rtf", "ppt", "pptx", "odp"];
+const TABLE_EXTS: &[&str] = &["csv", "tsv", "xlsx", "xls", "ods"];
+const HTML_EXTS: &[&str] = &["html", "htm"];
+const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
 const ARCHIVE_EXTS: &[&str] = &["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico",
@@ -147,8 +151,14 @@ pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
 
     let kind = if is_dir {
         FileKind::Directory
+    } else if TABLE_EXTS.contains(&ext.as_str()) {
+        FileKind::Table
     } else if OFFICE_EXTS.contains(&ext.as_str()) {
         FileKind::Office
+    } else if HTML_EXTS.contains(&ext.as_str()) {
+        FileKind::Html
+    } else if FONT_EXTS.contains(&ext.as_str()) {
+        FileKind::Font
     } else if ARCHIVE_EXTS.contains(&ext.as_str()) {
         FileKind::Archive
     } else if IMAGE_EXTS.contains(&ext.as_str()) || mime.starts_with("image/") {

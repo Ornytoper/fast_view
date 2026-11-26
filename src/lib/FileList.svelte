@@ -63,7 +63,29 @@
       case "avif":
         return "▧";
       case "pdf":
+      case "doc":
+      case "docx":
+      case "odt":
+      case "rtf":
         return "▤";
+      case "ppt":
+      case "pptx":
+      case "odp":
+        return "▥";
+      case "csv":
+      case "tsv":
+      case "xlsx":
+      case "xls":
+      case "ods":
+        return "▦";
+      case "html":
+      case "htm":
+        return "◫";
+      case "ttf":
+      case "otf":
+      case "woff":
+      case "woff2":
+        return "A";
       case "mp4":
       case "webm":
       case "mkv":

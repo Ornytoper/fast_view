@@ -8,6 +8,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use fastview_core::classify::classify;
+use fastview_core::formats::{ArchiveData, TableData};
 use fastview_core::listing::Entry;
 use fastview_core::listing::list_dir as core_list_dir;
 use fastview_core::preview::{HexPreview, MAX_HEX_BYTES, read_head, read_hex_preview};
@@ -15,6 +16,8 @@ use fastview_core::preview_cache::CacheKey;
 use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 
 use crate::cli;
+use crate::office::Office;
+use crate::pdf::PdfPages;
 use crate::state::AppState;
 use crate::watcher::DirWatcher;
 
@@ -106,6 +109,35 @@ pub enum PreviewPayload {
         mime: String,
         binary: bool,
     },
+    Table {
+        #[serde(flatten)]
+        data: TableData,
+        mime: String,
+        size: u64,
+    },
+    Archive {
+        #[serde(flatten)]
+        data: ArchiveData,
+        mime: String,
+        size: u64,
+    },
+    Html {
+        url: String,
+        mime: String,
+        size: u64,
+    },
+    Font {
+        url: String,
+        mime: String,
+        size: u64,
+    },
+    Pdf {
+        pages: Vec<String>,
+        page_count: u32,
+        truncated_pages: bool,
+        mime: String,
+        size: u64,
+    },
     Unsupported {
         mime: String,
         binary: bool,
@@ -130,9 +162,15 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
     }
 
     let render_path = canonical.clone();
+    let cache_dir = state.cache_dir().to_path_buf();
+    let office_lock = state.office_lock();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
+        let office = Office::new(cache_dir.clone(), office_lock);
+        let pages = PdfPages::new(cache_dir);
         let ctx = RenderContext {
             cancel: Some(cancel),
+            office: Some(&office),
+            pdf: Some(&pages),
             ..Default::default()
         };
         render_preview(&render_path, &ctx)
@@ -165,6 +203,9 @@ pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<
         if !meta.is_file() {
             continue;
         }
+        if !is_prefetchable(&canonical) {
+            continue;
+        }
         let key = cache_key(&canonical, &meta);
         if state.cached(&key).is_some() {
             continue;
@@ -182,7 +223,14 @@ pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<
             if worker_generation.load(Ordering::SeqCst) != expected {
                 break;
             }
-            if let Ok(value) = render_preview(&path, &RenderContext::default()) {
+            if let Ok(value) = render_preview(&path, &RenderContext::default())
+                && matches!(
+                    value,
+                    RenderedPreview::Text { .. }
+                        | RenderedPreview::Image { .. }
+                        | RenderedPreview::Table { .. }
+                )
+            {
                 ready.push((key, value));
             }
         }
@@ -242,11 +290,47 @@ fn cache_key(path: &Path, meta: &std::fs::Metadata) -> CacheKey {
     }
 }
 
+fn is_prefetchable(path: &Path) -> bool {
+    const HEAVY: &[&str] = &[
+        "pdf", "doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "zip", "tar", "gz", "tgz", "bz2",
+        "xz", "7z", "rar", "zst", "ttf", "otf", "woff", "woff2", "html", "htm", "mp3", "wav",
+        "ogg", "flac", "mp4", "webm", "mkv", "avi", "mov",
+    ];
+    fastview_core::classify::extension(path).is_none_or(|ext| !HEAVY.contains(&ext.as_str()))
+}
+
 fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
     match rendered {
         RenderedPreview::Text { text, mime } => PreviewPayload::Text { text, mime },
         RenderedPreview::Image { mime, size } => PreviewPayload::Image {
-            url: image_url(path),
+            url: file_url(path),
+            mime,
+            size,
+        },
+        RenderedPreview::Table { data, mime, size } => PreviewPayload::Table { data, mime, size },
+        RenderedPreview::Archive { data, mime, size } => {
+            PreviewPayload::Archive { data, mime, size }
+        }
+        RenderedPreview::Html { mime, size } => PreviewPayload::Html {
+            url: file_url(path),
+            mime,
+            size,
+        },
+        RenderedPreview::Font { mime, size } => PreviewPayload::Font {
+            url: file_url(path),
+            mime,
+            size,
+        },
+        RenderedPreview::Pdf {
+            pages,
+            page_count,
+            truncated_pages,
+            mime,
+            size,
+        } => PreviewPayload::Pdf {
+            pages: pages.iter().map(|page| file_url(page)).collect(),
+            page_count,
+            truncated_pages,
             mime,
             size,
         },
@@ -264,7 +348,7 @@ fn to_payload(rendered: RenderedPreview, path: &Path) -> PreviewPayload {
     }
 }
 
-fn image_url(path: &Path) -> String {
+fn file_url(path: &Path) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     let path = path.to_string_lossy();
     let encoded = utf8_percent_encode(&path, NON_ALPHANUMERIC);

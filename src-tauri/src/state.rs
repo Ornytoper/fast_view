@@ -18,15 +18,30 @@ pub struct AppState {
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
+    cache_dir: PathBuf,
+    office_lock: Arc<Mutex<()>>,
+}
+
+fn default_cache_dir() -> PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("fastview")
 }
 
 impl Default for AppState {
     fn default() -> Self {
+        let cache_dir = default_cache_dir();
+        let _ = std::fs::create_dir_all(&cache_dir);
+
         Self {
-            roots: Mutex::new(Vec::new()),
+            roots: Mutex::new(vec![cache_dir.clone()]),
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
+            cache_dir,
+            office_lock: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -72,6 +87,14 @@ impl AppState {
 
     pub fn generation_handle(&self) -> Arc<AtomicU64> {
         self.generation.clone()
+    }
+
+    pub fn cache_dir(&self) -> &Path {
+        &self.cache_dir
+    }
+
+    pub fn office_lock(&self) -> Arc<Mutex<()>> {
+        self.office_lock.clone()
     }
 }
 

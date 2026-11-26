@@ -19,6 +19,19 @@
   let remember = $state(false);
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
+  const fontUrl = $derived(
+    view.status === "open" && view.payload.kind === "font" ? view.payload.url : null,
+  );
+
+  $effect(() => {
+    const url = fontUrl;
+    if (!url) return;
+
+    const style = document.createElement("style");
+    style.textContent = `@font-face{font-family:"fastview-preview";src:url("${url}");}`;
+    document.head.appendChild(style);
+    return () => style.remove();
+  });
 
   function action(event: MouseEvent, run: () => void) {
     (event.currentTarget as HTMLElement).blur();
@@ -76,6 +89,83 @@
           : ""}</pre
       >
       <p class="meta">{view.payload.mime} · hex-дамп</p>
+    {:else if view.status === "open" && view.payload.kind === "table"}
+      {#if view.payload.sheet}
+        <p class="meta">Лист: {view.payload.sheet}</p>
+      {/if}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              {#each view.payload.columns as column}
+                <th>{column}</th>
+              {/each}
+            </tr>
+          </thead>
+          <tbody>
+            {#each view.payload.rows as row}
+              <tr>
+                {#each row as cell}
+                  <td>{cell}</td>
+                {/each}
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      <p class="meta">
+        {view.payload.mime} · {formatSize(view.payload.size)}{view.payload.truncated
+          ? " · показаны первые строки"
+          : ""}
+      </p>
+    {:else if view.status === "open" && view.payload.kind === "archive"}
+      <ul class="archive">
+        {#each view.payload.entries as item}
+          <li class:dir={item.isDir}>
+            <span class="arc-name">{item.name}</span>
+            <span class="meta">{item.isDir ? "" : formatSize(item.size)}</span>
+          </li>
+        {/each}
+      </ul>
+      <p class="meta">
+        {view.payload.format} · {view.payload.total} записей{view.payload.truncated
+          ? " · список обрезан"
+          : ""}
+      </p>
+    {:else if view.status === "open" && view.payload.kind === "pdf"}
+      <div class="pdf-pages">
+        {#each view.payload.pages as page, index (index)}
+          <figure class="pdf-page">
+            <img src={page} alt={`Страница ${index + 1}`} />
+            <figcaption>стр. {index + 1}</figcaption>
+          </figure>
+        {/each}
+      </div>
+      <p class="meta">
+        PDF · {view.payload.pageCount} стр.{view.payload.truncatedPages
+          ? ` · показаны первые ${view.payload.pages.length}`
+          : ""} · {formatSize(view.payload.size)}
+      </p>
+    {:else if view.status === "open" && view.payload.kind === "html"}
+      <iframe
+        class="html-frame"
+        sandbox=""
+        src={view.payload.url}
+        title={`HTML: ${view.entry.name}`}
+      ></iframe>
+      <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)} · sandbox</p>
+    {:else if view.status === "open" && view.payload.kind === "font"}
+      <div class="font-sample">
+        <p class="font-line" style="font-size: 32px">
+          Съешь ещё этих мягких французских булок, да выпей чаю
+        </p>
+        <p class="font-line" style="font-size: 24px">ABCDEFGHIJKLMNOPQRSTUVWXYZ</p>
+        <p class="font-line" style="font-size: 24px">abcdefghijklmnopqrstuvwxyz 0123456789</p>
+        <p class="font-line" style="font-size: 18px">
+          !@#$%^&amp;*()_+-=[]&#123;&#125;;:'",.&lt;&gt;/?\|`~
+        </p>
+      </div>
+      <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
     {:else if view.status === "open" && view.payload.kind === "unsupported"}
       <p class="muted">{view.payload.reason}</p>
       <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>

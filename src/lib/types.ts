@@ -33,6 +33,55 @@ export type HexPreview = {
   binary: boolean;
 };
 
+export type TablePreview = {
+  kind: "table";
+  columns: string[];
+  rows: string[][];
+  truncated: boolean;
+  sheet: string | null;
+  mime: string;
+  size: number;
+};
+
+export type ArchiveEntry = {
+  name: string;
+  size: number;
+  isDir: boolean;
+};
+
+export type ArchivePreview = {
+  kind: "archive";
+  format: string;
+  entries: ArchiveEntry[];
+  truncated: boolean;
+  total: number;
+  mime: string;
+  size: number;
+};
+
+export type HtmlPreview = {
+  kind: "html";
+  url: string;
+  mime: string;
+  size: number;
+};
+
+export type FontPreview = {
+  kind: "font";
+  url: string;
+  mime: string;
+  size: number;
+};
+
+export type PdfPreview = {
+  kind: "pdf";
+  pages: string[];
+  pageCount: number;
+  truncatedPages: boolean;
+  mime: string;
+  size: number;
+};
+
 export type UnsupportedPreview = {
   kind: "unsupported";
   mime: string;
@@ -45,6 +94,11 @@ export type PreviewPayload =
   | TextPreview
   | ImagePreview
   | HexPreview
+  | TablePreview
+  | ArchivePreview
+  | HtmlPreview
+  | FontPreview
+  | PdfPreview
   | UnsupportedPreview;
 
 export type Bootstrap = {

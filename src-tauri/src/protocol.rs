@@ -100,14 +100,21 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         Err(_) => return plain(StatusCode::NOT_FOUND, "unreadable"),
     };
 
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_TYPE, mime.clone())
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .body(data)
-        .unwrap()
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+
+    if mime == "text/html" {
+        builder = builder.header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+        );
+    }
+
+    builder.body(data).unwrap()
 }
 
 /// Поддержка `Range: bytes=start-end` (включая `start-` и `-suffix`).
