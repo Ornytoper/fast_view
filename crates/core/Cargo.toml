@@ -1,0 +1,16 @@
+[package]
+name = "fastview-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core (GUI-free) logic for fastview"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+infer = "0.19"
+mime_guess = "2"
+chardetng = "0.1"
+encoding_rs = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
