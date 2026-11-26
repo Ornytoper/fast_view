@@ -7,6 +7,12 @@
   import StatusBar from "$lib/StatusBar.svelte";
   import { bootstrap, listDir, openExternal, preview as fetchPreview } from "$lib/api";
   import { parentDir } from "$lib/format";
+  import {
+    SORT_LABELS,
+    filterEntries,
+    sortEntries,
+    type SortKey,
+  } from "$lib/list";
   import type { Entry, OpenRequest, PreviewState } from "$lib/types";
 
   let dir = $state("");
@@ -15,11 +21,22 @@
   let preview = $state<PreviewState>({ status: "closed" });
   let previewBody = $state<HTMLElement | null>(null);
   let listError = $state<string | null>(null);
+  let query = $state("");
+  let sortKey = $state<SortKey>("name");
+  let sortDesc = $state(false);
+  let searchInput = $state<HTMLInputElement | null>(null);
   let dirRequestId = 0;
   let previewRequestId = 0;
 
-  const current = $derived(entries[selected]);
+  const filtered = $derived(
+    sortEntries(filterEntries(entries, query), sortKey, sortDesc),
+  );
+  const current = $derived(filtered[selected]);
   const previewOpen = $derived(preview.status !== "closed");
+
+  function viewOf(list: Entry[]): Entry[] {
+    return sortEntries(filterEntries(list, query), sortKey, sortDesc);
+  }
 
   async function loadDir(path: string, selectPath?: string, openAfter = false) {
     const id = ++dirRequestId;
@@ -30,13 +47,37 @@
       if (id !== dirRequestId) return;
       entries = list;
       dir = path;
+      const view = viewOf(list);
       const index = selectPath
-        ? list.findIndex((entry) => entry.path === selectPath)
+        ? view.findIndex((entry) => entry.path === selectPath)
         : -1;
       selected = index >= 0 ? index : 0;
-      const target = list[selected];
+      const target = view[selected];
       if (openAfter && target && (!selectPath || index >= 0)) {
         void openPreviewFor(target);
+      }
+    } catch (e) {
+      if (id === dirRequestId) listError = String(e);
+    }
+  }
+
+  /** Перечитывает папку после изменений на диске, сохраняя выбор. */
+  async function refresh() {
+    const keepPath = current?.path ?? null;
+    const openPath = preview.status === "closed" ? null : preview.entry.path;
+    const id = ++dirRequestId;
+    try {
+      const list = await listDir(dir);
+      if (id !== dirRequestId) return;
+      entries = list;
+      const view = viewOf(list);
+      const index = keepPath
+        ? view.findIndex((entry) => entry.path === keepPath)
+        : -1;
+      selected =
+        index >= 0 ? index : Math.min(selected, Math.max(0, view.length - 1));
+      if (openPath && !list.some((entry) => entry.path === openPath)) {
+        closePreview();
       }
     } catch (e) {
       if (id === dirRequestId) listError = String(e);
@@ -53,7 +94,7 @@
           mime: "inode/directory",
           binary: false,
           size: 0,
-          reason: "Папка — превью появится на шаге 3",
+          reason: "Папка — Enter, чтобы открыть (сетка превью появится позже)",
         },
       };
       return;
@@ -81,9 +122,9 @@
   }
 
   function select(index: number) {
-    if (index < 0 || index >= entries.length) return;
+    if (index < 0 || index >= filtered.length) return;
     selected = index;
-    if (previewOpen) void openPreviewFor(entries[index]);
+    if (previewOpen) void openPreviewFor(filtered[index]);
   }
 
   function togglePreview() {
@@ -120,6 +161,47 @@
     );
   }
 
+  function updateQuery(value: string) {
+    query = value;
+    selected = 0;
+    if (!previewOpen) return;
+    const first = filtered[0];
+    if (first) void openPreviewFor(first);
+    else closePreview();
+  }
+
+  function setSort(key: SortKey) {
+    if (sortKey === key) {
+      sortDesc = !sortDesc;
+    } else {
+      sortKey = key;
+      sortDesc = false;
+    }
+    selected = 0;
+    if (previewOpen) {
+      const first = filtered[0];
+      if (first) void openPreviewFor(first);
+    }
+  }
+
+  function focusSearch() {
+    searchInput?.focus();
+    searchInput?.select();
+  }
+
+  function onSearchKeydown(event: KeyboardEvent) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      (event.currentTarget as HTMLInputElement).blur();
+      select(selected + (event.key === "ArrowDown" ? 1 : -1));
+      return;
+    }
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    updateQuery("");
+    (event.currentTarget as HTMLInputElement).blur();
+  }
+
   function scrollPreview(direction: 1 | -1) {
     const el = previewBody;
     if (!el) return;
@@ -135,6 +217,12 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
+
+    if (event.key === "/") {
+      event.preventDefault();
+      focusSearch();
+      return;
+    }
 
     switch (event.code) {
       case "Space":
@@ -163,7 +251,7 @@
         break;
       case "End":
         event.preventDefault();
-        select(entries.length - 1);
+        select(filtered.length - 1);
         break;
       case "PageDown":
         if (previewOpen) {
@@ -191,8 +279,18 @@
   }
 
   onMount(() => {
-    const unlisten = listen<OpenRequest>("open-request", (event) => {
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const unlistenOpen = listen<OpenRequest>("open-request", (event) => {
       void handleOpenRequest(event.payload);
+    });
+
+    const unlistenDir = listen("dir-changed", () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void refresh();
+      }, 200);
     });
 
     (async () => {
@@ -205,7 +303,9 @@
     })();
 
     return () => {
-      void unlisten.then((off) => off());
+      if (refreshTimer) clearTimeout(refreshTimer);
+      void unlistenOpen.then((off) => off());
+      void unlistenDir.then((off) => off());
     };
   });
 </script>
@@ -215,22 +315,48 @@
 <div class="shell">
   <div class="app" class:with-preview={previewOpen}>
     <aside class="list-pane">
-      <header>
-        <Breadcrumbs {dir} onnavigate={navigate} />
-        <button
-          class="up"
-          type="button"
-          title="Наверх (Backspace)"
-          onclick={(event) => {
-            (event.currentTarget as HTMLElement).blur();
-            goUp();
-          }}>↑</button
-        >
+      <header class="list-header">
+        <div class="nav-row">
+          <Breadcrumbs {dir} onnavigate={navigate} />
+          <button
+            class="up"
+            type="button"
+            title="Наверх (Backspace)"
+            onclick={(event) => {
+              (event.currentTarget as HTMLElement).blur();
+              goUp();
+            }}>↑</button
+          >
+        </div>
+        <div class="tools-row">
+          <input
+            class="search"
+            type="search"
+            placeholder="Поиск (/ )"
+            aria-label="Поиск по имени"
+            bind:this={searchInput}
+            value={query}
+            oninput={(event) => updateQuery((event.currentTarget as HTMLInputElement).value)}
+            onkeydown={onSearchKeydown}
+          />
+          <div class="sort" role="group" aria-label="Сортировка">
+            {#each Object.entries(SORT_LABELS) as [key, label] (key)}
+              <button
+                type="button"
+                class:active={sortKey === key}
+                onclick={(event) => {
+                  (event.currentTarget as HTMLElement).blur();
+                  setSort(key as SortKey);
+                }}>{label}{sortKey === key ? (sortDesc ? " ↓" : " ↑") : ""}</button
+              >
+            {/each}
+          </div>
+        </div>
       </header>
       {#if listError}
         <p class="error list-error">{listError}</p>
       {/if}
-      <FileList {entries} {selected} onselect={select} />
+      <FileList entries={filtered} {selected} onselect={select} />
     </aside>
 
     {#if previewOpen}
@@ -243,5 +369,5 @@
     {/if}
   </div>
 
-  <StatusBar entry={current} count={entries.length} />
+  <StatusBar entry={current} count={filtered.length} />
 </div>

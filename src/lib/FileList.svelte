@@ -1,5 +1,10 @@
 <script lang="ts">
+  import { formatSize } from "./format";
+  import { thumbUrl } from "./list";
   import type { Entry } from "./types";
+
+  const ROW_HEIGHT = 28;
+  const OVERSCAN = 8;
 
   let {
     entries,
@@ -11,11 +16,39 @@
     onselect: (index: number) => void;
   } = $props();
 
-  let listEl = $state<HTMLDivElement | null>(null);
+  let viewport = $state<HTMLDivElement | null>(null);
+  let scrollTop = $state(0);
+  let viewportHeight = $state(0);
+
+  const range = $derived.by(() => {
+    const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+    const count = Math.ceil(viewportHeight / ROW_HEIGHT) + OVERSCAN * 2;
+    return { start: first, end: Math.min(entries.length, first + count) };
+  });
+
+  const visible = $derived(entries.slice(range.start, range.end));
 
   $effect(() => {
-    selected;
-    listEl?.querySelector(".row.selected")?.scrollIntoView({ block: "nearest" });
+    const element = viewport;
+    if (!element) return;
+    const observer = new ResizeObserver(() => {
+      viewportHeight = element.clientHeight;
+    });
+    observer.observe(element);
+    viewportHeight = element.clientHeight;
+    return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    viewportHeight;
+    const element = viewport;
+    if (!element || selected < 0) return;
+    const top = selected * ROW_HEIGHT;
+    if (top < element.scrollTop) {
+      element.scrollTop = top;
+    } else if (top + ROW_HEIGHT > element.scrollTop + element.clientHeight) {
+      element.scrollTop = top + ROW_HEIGHT - element.clientHeight;
+    }
   });
 
   function icon(entry: Entry): string {
@@ -48,32 +81,51 @@
         return "·";
     }
   }
-
-  function size(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
-    if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-    return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  }
 </script>
 
-<div class="file-list" role="listbox" tabindex="-1" bind:this={listEl}>
-  {#each entries as entry, index (entry.path)}
-    <div
-      class="row"
-      class:selected={index === selected}
-      role="option"
-      aria-selected={index === selected}
-      tabindex="-1"
-      title={entry.path}
-      onclick={() => onselect(index)}
-      onkeydown={(event) => {
-        if (event.key === "Enter") onselect(index);
-      }}
-    >
-      <span class="icon">{icon(entry)}</span>
-      <span class="name">{entry.name}</span>
-      <span class="size">{entry.isDir ? "" : size(entry.size)}</span>
-    </div>
-  {/each}
+<div
+  class="file-list"
+  role="listbox"
+  tabindex="-1"
+  bind:this={viewport}
+  onscroll={(event) => {
+    scrollTop = (event.currentTarget as HTMLElement).scrollTop;
+  }}
+>
+  <div class="list-inner" style={`height: ${entries.length * ROW_HEIGHT}px`}>
+    {#each visible as entry, offset (entry.path)}
+      {@const index = range.start + offset}
+      <div
+        class="row"
+        class:selected={index === selected}
+        style={`top: ${index * ROW_HEIGHT}px`}
+        role="option"
+        aria-selected={index === selected}
+        tabindex="-1"
+        title={entry.path}
+        onclick={() => onselect(index)}
+        onkeydown={(event) => {
+          if (event.key === "Enter") onselect(index);
+        }}
+      >
+        {#if entry.isDir}
+          <span class="icon">▸</span>
+        {:else if thumbUrl(entry)}
+          <img
+            class="thumb"
+            src={thumbUrl(entry)}
+            alt=""
+            draggable="false"
+            onerror={(event) => {
+              (event.currentTarget as HTMLImageElement).style.visibility = "hidden";
+            }}
+          />
+        {:else}
+          <span class="icon">{icon(entry)}</span>
+        {/if}
+        <span class="name">{entry.name}</span>
+        <span class="size">{entry.isDir ? "" : formatSize(entry.size)}</span>
+      </div>
+    {/each}
+  </div>
 </div>

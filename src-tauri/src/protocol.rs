@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Manager};
@@ -8,16 +8,32 @@ use fastview_core::classify::mime_for_path;
 use crate::state::AppState;
 
 const MAX_INLINE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_THUMB_PIXELS: u64 = 80_000_000;
+const MAX_THUMB_SIDE: u32 = 512;
 
 pub fn handle(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
-    let path = match uri
+    let params: Vec<(String, String)> = uri
         .query()
-        .and_then(|q| url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "p"))
-        .map(|(_, v)| PathBuf::from(v.into_owned()))
-    {
-        Some(path) => path,
-        None => return plain(StatusCode::BAD_REQUEST, "missing p"),
+        .map(|query| {
+            url::form_urlencoded::parse(query.as_bytes())
+                .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let Some(path) = params
+        .iter()
+        .find(|(key, _)| key == "p")
+        .map(|(_, value)| PathBuf::from(value))
+    else {
+        return plain(StatusCode::BAD_REQUEST, "missing p");
     };
+
+    let thumb = params
+        .iter()
+        .find(|(key, _)| key == "thumb")
+        .and_then(|(_, value)| value.parse::<u32>().ok())
+        .filter(|size| (16..=MAX_THUMB_SIDE).contains(size));
 
     let Ok(canonical) = path.canonicalize() else {
         return plain(StatusCode::NOT_FOUND, "not found");
@@ -35,6 +51,19 @@ pub fn handle(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
         return plain(StatusCode::PAYLOAD_TOO_LARGE, "too large");
     }
 
+    if let Some(size) = thumb {
+        return match thumbnail(&canonical, size) {
+            Some(data) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/png")
+                .header(header::CACHE_CONTROL, "private, max-age=300")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .body(data)
+                .unwrap(),
+            None => plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, "no thumbnail"),
+        };
+    }
+
     let data = match std::fs::read(&canonical) {
         Ok(data) => data,
         Err(_) => return plain(StatusCode::NOT_FOUND, "unreadable"),
@@ -49,10 +78,63 @@ pub fn handle(app: &AppHandle, uri: &tauri::http::Uri) -> Response<Vec<u8>> {
         .unwrap()
 }
 
+/// Уменьшенная PNG-копия для списка файлов.
+fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
+    let (width, height) = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if u64::from(width) * u64::from(height) > MAX_THUMB_PIXELS {
+        return None;
+    }
+
+    let image = image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image
+        .thumbnail(size, size)
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .ok()?;
+    Some(buffer.into_inner())
+}
+
 fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .body(message.as_bytes().to_vec())
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thumbnail;
+
+    #[test]
+    fn makes_small_png_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.png");
+        let image = image::RgbImage::from_fn(400, 200, |x, y| image::Rgb([x as u8, y as u8, 0]));
+        image.save(&path).unwrap();
+
+        let data = thumbnail(&path, 48).expect("thumbnail");
+        let decoded = image::load_from_memory(&data).unwrap();
+        assert!(decoded.width() <= 48);
+        assert!(decoded.height() <= 48);
+    }
+
+    #[test]
+    fn non_image_has_no_thumbnail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("note.txt");
+        std::fs::write(&path, b"not an image").unwrap();
+        assert!(thumbnail(&path, 48).is_none());
+    }
 }

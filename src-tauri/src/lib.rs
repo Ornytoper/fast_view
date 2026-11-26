@@ -3,9 +3,11 @@ mod commands;
 mod dbus;
 mod protocol;
 mod state;
+mod watcher;
 
 use state::AppState;
 use tauri::{Emitter, Manager};
+use watcher::DirWatcher;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -20,6 +22,7 @@ pub fn run() {
             }
         }))
         .manage(AppState::default())
+        .manage(DirWatcher::default())
         .setup(|app| {
             dbus::spawn(app.handle().clone());
             Ok(())

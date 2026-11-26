@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use fastview_core::classify::{FileKind, classify};
 use fastview_core::listing::Entry;
@@ -10,6 +10,7 @@ use fastview_core::preview::{MAX_TEXT_BYTES, TextPreview, read_head, read_text_p
 
 use crate::cli;
 use crate::state::AppState;
+use crate::watcher::DirWatcher;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,15 +56,29 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     })
 }
 
+/// Читает папку в фоновом потоке и ставит её под наблюдение.
 #[tauri::command]
-pub fn list_dir(state: State<'_, AppState>, path: String) -> Result<Vec<Entry>, String> {
+pub async fn list_dir(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    watcher: State<'_, DirWatcher>,
+    path: String,
+) -> Result<Vec<Entry>, String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !canonical.is_dir() {
         return Err(format!("not a directory: {path}"));
     }
-    // Пользователь явно перешёл в эту папку — разрешаем её для превью.
+
     state.allow(&canonical);
-    core_list_dir(&canonical).map_err(|e| e.to_string())
+
+    let listed = canonical.clone();
+    let entries = tauri::async_runtime::spawn_blocking(move || core_list_dir(&listed))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+
+    let _ = watcher.watch(&app, &canonical);
+    Ok(entries)
 }
 
 #[derive(Debug, Serialize)]
@@ -88,28 +103,32 @@ pub enum PreviewPayload {
 }
 
 #[tauri::command]
-pub fn preview(state: State<'_, AppState>, path: String) -> Result<PreviewPayload, String> {
+pub async fn preview(state: State<'_, AppState>, path: String) -> Result<PreviewPayload, String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
         return Err("path outside opened folder".into());
     }
 
-    let size = std::fs::metadata(&canonical)
+    tauri::async_runtime::spawn_blocking(move || build_preview(&canonical))
+        .await
         .map_err(|e| e.to_string())?
-        .len();
-    let head = read_head(&canonical, 8192).map_err(|e| e.to_string())?;
-    let classification = classify(&canonical, &head, false);
+}
+
+fn build_preview(path: &Path) -> Result<PreviewPayload, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    let head = read_head(path, 8192).map_err(|e| e.to_string())?;
+    let classification = classify(path, &head, false);
 
     match classification.kind {
         FileKind::Text => {
-            let text = read_text_preview(&canonical, MAX_TEXT_BYTES).map_err(|e| e.to_string())?;
+            let text = read_text_preview(path, MAX_TEXT_BYTES).map_err(|e| e.to_string())?;
             Ok(PreviewPayload::Text {
                 text,
                 mime: classification.mime,
             })
         }
         FileKind::Image => Ok(PreviewPayload::Image {
-            url: image_url(&canonical),
+            url: image_url(path),
             mime: classification.mime,
             size,
         }),
