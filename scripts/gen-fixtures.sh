@@ -87,7 +87,22 @@ EOF
     soffice --headless --convert-to xlsx --outdir "$OUT/office" "$TMP/table.csv" >/dev/null 2>&1 || true
     soffice --headless --convert-to ods --outdir "$OUT/office" "$TMP/table.csv" >/dev/null 2>&1 || true
   fi
-  say "office (pptx — на шаге 6)"
+  say "office"
+
+  if python3 -c "import pptx" >/dev/null 2>&1; then
+    python3 - "$OUT/office/slides.pptx" <<'PY'
+import sys
+
+from pptx import Presentation
+
+prs = Presentation()
+slide = prs.slides.add_slide(prs.slide_layouts[0])
+slide.shapes.title.text = "fast_view fixture"
+slide.placeholders[1].text = "Проверка офисного превью: pptx"
+prs.save(sys.argv[1])
+PY
+    say "pptx"
+  fi
 fi
 
 # ---------- media (нужен ffmpeg) ----------

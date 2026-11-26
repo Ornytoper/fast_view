@@ -152,21 +152,23 @@ mod tests {
 
     #[test]
     #[ignore = "нужны LibreOffice и fixtures"]
-    fn converts_fixture_docx_and_reuses_cache() {
+    fn converts_fixture_office_documents() {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let source = repo.join("fixtures/office/doc.docx");
-        if !source.exists() {
-            return;
-        }
-
         let cache = tempfile::tempdir().unwrap();
         let office = Office::new(cache.path().to_path_buf(), Arc::new(Mutex::new(())));
 
-        let pdf = office.convert_to_pdf(&source).expect("конвертация");
-        assert!(pdf.exists());
-        assert!(fs::metadata(&pdf).unwrap().len() > 0);
+        for name in ["doc.docx", "doc.odt", "slides.pptx"] {
+            let source = repo.join("fixtures/office").join(name);
+            if !source.exists() {
+                continue;
+            }
 
-        let again = office.convert_to_pdf(&source).expect("повтор из кэша");
-        assert_eq!(pdf, again);
+            let pdf = office.convert_to_pdf(&source).expect(name);
+            assert!(pdf.exists(), "{name}: PDF не создан");
+            assert!(fs::metadata(&pdf).unwrap().len() > 0, "{name}: пустой PDF");
+
+            let again = office.convert_to_pdf(&source).expect("повтор из кэша");
+            assert_eq!(pdf, again, "{name}: кэш не совпал");
+        }
     }
 }
