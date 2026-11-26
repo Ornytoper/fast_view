@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { extractArchive, openExternal } from "./api";
   import { formatSize } from "./format";
   import { t } from "./i18n";
-  import type { Entry, PreviewState } from "./types";
+  import type { Entry, ExtractResult, PreviewState } from "./types";
 
   let {
     view,
@@ -18,11 +19,39 @@
   } = $props();
 
   let remember = $state(false);
+  let extracting = $state(false);
+  let extracted = $state<ExtractResult | null>(null);
+  let extractError = $state<string | null>(null);
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
   const fontUrl = $derived(
     view.status === "open" && view.payload.kind === "font" ? view.payload.url : null,
   );
+
+  $effect(() => {
+    entry?.path;
+    extracting = false;
+    extracted = null;
+    extractError = null;
+  });
+
+  function openExtractedFolder() {
+    if (extracted) void openExternal(extracted.dest);
+  }
+
+  async function extractCurrent() {
+    if (!entry || extracting) return;
+    extracting = true;
+    extractError = null;
+    extracted = null;
+    try {
+      extracted = await extractArchive(entry.path);
+    } catch (error) {
+      extractError = String(error);
+    } finally {
+      extracting = false;
+    }
+  }
 
   $effect(() => {
     const url = fontUrl;
@@ -136,6 +165,34 @@
           ? " · " + $t("archiveTruncated")
           : ""}
       </p>
+      {#if view.entry.ext === "rpa"}
+        <div class="actions extract-row">
+          <button
+            type="button"
+            class="primary"
+            disabled={extracting}
+            onclick={(event) => action(event, () => void extractCurrent())}
+          >
+            {extracting ? $t("extracting") : $t("extract")}
+          </button>
+          {#if extracted}
+            <button
+              type="button"
+              onclick={(event) => action(event, openExtractedFolder)}
+            >
+              {$t("openExtracted")}
+            </button>
+          {/if}
+        </div>
+        {#if extracted}
+          <p class="meta extract-path" title={extracted.dest}>
+            {$t("extracted", { files: extracted.files })} · {extracted.dest}
+          </p>
+        {/if}
+        {#if extractError}
+          <p class="error">{extractError}</p>
+        {/if}
+      {/if}
     {:else if view.status === "open" && view.payload.kind === "pdf"}
       <div class="pdf-pages">
         {#each view.payload.pages as page, index (index)}

@@ -169,6 +169,7 @@ pub fn list_archive(path: &Path) -> Result<ArchiveData, String> {
     }
 
     match extension(path).as_deref() {
+        Some("rpa") => list_rpa(path),
         Some("7z") | Some("rar") => list_7z(path),
         Some("zip") => list_zip(path),
         Some("tar") => {
@@ -206,6 +207,28 @@ fn list_zip(path: &Path) -> Result<ArchiveData, String> {
         truncated: total > entries.len(),
         total,
         entries,
+    })
+}
+
+fn list_rpa(path: &Path) -> Result<ArchiveData, String> {
+    let archive = crate::rpa::RpaArchive::open(path)?;
+    let total = archive.entries.len();
+    let entries = archive
+        .entries
+        .iter()
+        .take(MAX_ARCHIVE_ENTRIES)
+        .map(|(name, entry)| ArchiveEntry {
+            name: name.clone(),
+            size: entry.size,
+            is_dir: false,
+        })
+        .collect();
+
+    Ok(ArchiveData {
+        format: archive.version,
+        entries,
+        truncated: total > MAX_ARCHIVE_ENTRIES,
+        total,
     })
 }
 

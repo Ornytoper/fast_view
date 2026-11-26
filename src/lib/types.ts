@@ -118,6 +118,11 @@ export type Settings = {
   iconSize: number;
 };
 
+export type ExtractResult = {
+  dest: string;
+  files: number;
+};
+
 export type Bootstrap = {
   dir: string;
   file: string | null;

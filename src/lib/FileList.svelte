@@ -107,6 +107,7 @@
       case "gz":
       case "7z":
       case "rar":
+      case "rpa":
         return "▣";
       default:
         return "·";

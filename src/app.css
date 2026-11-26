@@ -588,3 +588,12 @@ button {
   font-size: 11px;
   text-align: center;
 }
+
+.extract-row {
+  margin-top: 10px;
+}
+
+.extract-path {
+  margin-top: 6px;
+  word-break: break-all;
+}

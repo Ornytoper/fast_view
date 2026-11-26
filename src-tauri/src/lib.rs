@@ -54,6 +54,7 @@ pub fn run() {
             commands::prefetch,
             commands::hex_preview,
             commands::open_external,
+            commands::extract_archive,
             commands::get_settings,
             commands::set_settings,
             commands::resolve_path

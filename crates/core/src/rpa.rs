@@ -1,0 +1,329 @@
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+use flate2::read::ZlibDecoder;
+use serde_pickle::{HashableValue, Value};
+
+const COPY_BUFFER: usize = 128 * 1024;
+const MAX_NAME_CHARS: usize = 512;
+
+#[derive(Debug, Clone)]
+pub struct RpaPart {
+    pub offset: u64,
+    pub length: u64,
+    pub prefix: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RpaEntry {
+    pub size: u64,
+    pub parts: Vec<RpaPart>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RpaArchive {
+    pub version: String,
+    pub entries: BTreeMap<String, RpaEntry>,
+}
+
+impl RpaArchive {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut reader = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
+
+        let mut header = String::new();
+        reader.read_line(&mut header).map_err(|e| e.to_string())?;
+        let header = header.trim_end_matches(['\r', '\n']);
+        let parts: Vec<&str> = header.split_whitespace().collect();
+
+        let (version, offset, key) = match parts.as_slice() {
+            ["RPA-2.0", offset] => ("RPA-2.0".to_string(), parse_hex(offset)?, None),
+            ["RPA-3.0" | "RPA-3.2" | "RPA-4.0", offset, key] => (
+                parts[0].to_string(),
+                parse_hex(offset)?,
+                Some(parse_hex(key)?),
+            ),
+            _ => return Err("не Ren'Py RPA архив (неизвестный заголовок)".into()),
+        };
+
+        reader
+            .seek(SeekFrom::Start(offset))
+            .map_err(|e| e.to_string())?;
+        let mut compressed = Vec::new();
+        reader
+            .read_to_end(&mut compressed)
+            .map_err(|e| e.to_string())?;
+
+        let mut decompressed = Vec::new();
+        ZlibDecoder::new(compressed.as_slice())
+            .read_to_end(&mut decompressed)
+            .map_err(|e| format!("не удалось распаковать индекс RPA: {e}"))?;
+
+        let value: Value = serde_pickle::from_slice(&decompressed, serde_pickle::DeOptions::new())
+            .map_err(|e| format!("не удалось разобрать индекс RPA: {e}"))?;
+
+        let Value::Dict(index) = value else {
+            return Err("индекс RPA имеет неожиданный формат".into());
+        };
+
+        let mut entries = BTreeMap::new();
+        for (name, data) in index {
+            let name = match name {
+                HashableValue::String(name) => name,
+                HashableValue::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                _ => continue,
+            };
+            if name.chars().count() > MAX_NAME_CHARS {
+                continue;
+            }
+
+            let parts = match data {
+                Value::List(parts) | Value::Tuple(parts) => parts,
+                _ => continue,
+            };
+
+            let mut entry = RpaEntry {
+                size: 0,
+                parts: Vec::new(),
+            };
+            for part in parts {
+                let Some((offset, length, prefix)) = parse_part(&part) else {
+                    continue;
+                };
+                let offset = key.map_or(offset, |key| offset ^ key);
+                let length = key.map_or(length, |key| length ^ key);
+                entry.size += length;
+                entry.parts.push(RpaPart {
+                    offset,
+                    length,
+                    prefix,
+                });
+            }
+
+            if !entry.parts.is_empty() {
+                entries.insert(name, entry);
+            }
+        }
+
+        Ok(Self { version, entries })
+    }
+
+    /// Распаковывает архив в `dest`. Возвращает число записанных файлов.
+    pub fn extract(&self, archive: &Path, dest: &Path) -> Result<usize, String> {
+        fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+        let mut file = File::open(archive).map_err(|e| e.to_string())?;
+        let mut written = 0;
+
+        for (name, entry) in &self.entries {
+            let relative = safe_relative(name)?;
+            let target = dest.join(relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+
+            let mut output = File::create(&target).map_err(|e| e.to_string())?;
+            for part in &entry.parts {
+                output.write_all(&part.prefix).map_err(|e| e.to_string())?;
+
+                file.seek(SeekFrom::Start(part.offset))
+                    .map_err(|e| e.to_string())?;
+                let mut remaining = part.length.saturating_sub(part.prefix.len() as u64);
+                let mut buffer = vec![0u8; COPY_BUFFER];
+
+                while remaining > 0 {
+                    let chunk = buffer.len().min(remaining as usize);
+                    let read = file.read(&mut buffer[..chunk]).map_err(|e| e.to_string())?;
+                    if read == 0 {
+                        return Err(format!("архив обрывается на файле {name}"));
+                    }
+                    output
+                        .write_all(&buffer[..read])
+                        .map_err(|e| e.to_string())?;
+                    remaining -= read as u64;
+                }
+            }
+
+            written += 1;
+        }
+
+        Ok(written)
+    }
+}
+
+fn parse_hex(value: &str) -> Result<u64, String> {
+    u64::from_str_radix(value.trim(), 16).map_err(|e| format!("неверное hex-значение: {e}"))
+}
+
+fn as_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::I64(value) => u64::try_from(*value).ok(),
+        Value::Int(value) => u64::try_from(value).ok(),
+        _ => None,
+    }
+}
+
+fn as_prefix(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Bytes(bytes) => Some(bytes.clone()),
+        Value::String(text) => Some(text.clone().into_bytes()),
+        Value::None => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn parse_part(value: &Value) -> Option<(u64, u64, Vec<u8>)> {
+    let items = match value {
+        Value::Tuple(items) | Value::List(items) => items,
+        _ => return None,
+    };
+    if items.len() < 2 {
+        return None;
+    }
+
+    let offset = as_u64(&items[0])?;
+    let length = as_u64(&items[1])?;
+    let prefix = items.get(2).and_then(as_prefix).unwrap_or_default();
+    Some((offset, length, prefix))
+}
+
+/// Защита от path traversal: только относительные пути без `..`.
+fn safe_relative(name: &str) -> Result<PathBuf, String> {
+    let mut result = PathBuf::new();
+
+    for component in name.split('/') {
+        if component.is_empty() || component == "." {
+            continue;
+        }
+        if component == ".." {
+            return Err(format!("небезопасный путь в архиве: {name}"));
+        }
+        if component.contains('\\') || component.contains(':') {
+            return Err(format!("небезопасный путь в архиве: {name}"));
+        }
+        result.push(component);
+    }
+
+    if result.as_os_str().is_empty() {
+        return Err(format!("пустое имя файла в архиве: {name}"));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_pickle::{SerOptions, value_to_vec};
+    use std::collections::BTreeMap;
+
+    fn build_rpa(path: &Path, key: Option<u64>, content: &[u8], name: &str) -> u64 {
+        let prefix = b"PFX";
+        let stored = content;
+        let payload_len = stored.len() as u64;
+
+        let mut offset = 0u64;
+        let header_for = |offset: u64| -> String {
+            match key {
+                Some(key) => format!("RPA-3.0 {offset:x} {key:x}\n"),
+                None => format!("RPA-2.0 {offset:x}\n"),
+            }
+        };
+        for _ in 0..6 {
+            let candidate = header_for(offset).len() as u64 + payload_len;
+            if candidate == offset {
+                break;
+            }
+            offset = candidate;
+        }
+
+        let payload_offset = header_for(offset).len() as u64;
+        let stored_len = prefix.len() as u64 + payload_len;
+        let entry_offset = match key {
+            Some(key) => payload_offset ^ key,
+            None => payload_offset,
+        };
+        let entry_length = match key {
+            Some(key) => stored_len ^ key,
+            None => stored_len,
+        };
+
+        let mut index = BTreeMap::new();
+        index.insert(
+            HashableValue::Bytes(name.as_bytes().to_vec()),
+            Value::List(vec![Value::Tuple(vec![
+                Value::I64(entry_offset as i64),
+                Value::I64(entry_length as i64),
+                Value::Bytes(prefix.to_vec()),
+            ])]),
+        );
+        let pickle = value_to_vec(&Value::Dict(index), SerOptions::new().proto_v2()).unwrap();
+
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&pickle).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut file = File::create(path).unwrap();
+        file.write_all(header_for(offset).as_bytes()).unwrap();
+        file.write_all(stored).unwrap();
+        file.write_all(&compressed).unwrap();
+
+        offset
+    }
+
+    #[test]
+    fn lists_and_extracts_rpa3() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("game.rpa");
+        let content = b"label start:\n    return\n";
+        build_rpa(&archive, Some(0x1234_5678), content, "game/script.rpy");
+
+        let rpa = RpaArchive::open(&archive).unwrap();
+        assert_eq!(rpa.version, "RPA-3.0");
+        let entry = rpa.entries.get("game/script.rpy").unwrap();
+        assert_eq!(entry.size, content.len() as u64 + 3);
+
+        let dest = tmp.path().join("out");
+        let files = rpa.extract(&archive, &dest).unwrap();
+        assert_eq!(files, 1);
+
+        let extracted = fs::read(dest.join("game/script.rpy")).unwrap();
+        assert_eq!(extracted, b"PFXlabel start:\n    return\n");
+    }
+
+    #[test]
+    fn lists_and_extracts_rpa2_without_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("old.rpa");
+        build_rpa(&archive, None, b"hello", "data.txt");
+
+        let rpa = RpaArchive::open(&archive).unwrap();
+        assert_eq!(rpa.version, "RPA-2.0");
+
+        let dest = tmp.path().join("out");
+        rpa.extract(&archive, &dest).unwrap();
+        assert_eq!(fs::read(dest.join("data.txt")).unwrap(), b"PFXhello");
+    }
+
+    #[test]
+    fn rejects_path_traversal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("evil.rpa");
+        build_rpa(&archive, Some(1), b"x", "../evil.txt");
+
+        let rpa = RpaArchive::open(&archive).unwrap();
+        let result = rpa.extract(&archive, &tmp.path().join("out"));
+        assert!(result.is_err());
+        assert!(!tmp.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn rejects_non_rpa_headers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fake.rpa");
+        fs::write(&path, b"not an rpa file\n").unwrap();
+        assert!(RpaArchive::open(&path).is_err());
+    }
+}

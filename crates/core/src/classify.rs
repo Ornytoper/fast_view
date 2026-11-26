@@ -32,7 +32,9 @@ const OFFICE_EXTS: &[&str] = &["doc", "docx", "odt", "rtf", "ppt", "pptx", "odp"
 const TABLE_EXTS: &[&str] = &["csv", "tsv", "xlsx", "xls", "ods"];
 const HTML_EXTS: &[&str] = &["html", "htm"];
 const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
-const ARCHIVE_EXTS: &[&str] = &["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"];
+const ARCHIVE_EXTS: &[&str] = &[
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "rpa",
+];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico",
 ];
@@ -222,6 +224,12 @@ mod tests {
         let head = b"\x89PNG\r\n\x1a\n";
         let c = classify(Path::new("pixel.png"), head, false);
         assert_eq!(c.kind, FileKind::Image);
+    }
+
+    #[test]
+    fn rpa_is_archive() {
+        let c = classify(Path::new("game/scripts.rpa"), b"RPA-3.0 12 ab\n", false);
+        assert_eq!(c.kind, FileKind::Archive);
     }
 
     #[test]

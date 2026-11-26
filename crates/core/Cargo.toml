@@ -16,6 +16,7 @@ calamine = "0.31"
 zip = "6"
 tar = "0.4"
 flate2 = "1"
+serde-pickle = "1"
 
 [dev-dependencies]
 tempfile = "3"

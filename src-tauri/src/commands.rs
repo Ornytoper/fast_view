@@ -14,6 +14,7 @@ use fastview_core::listing::list_dir as core_list_dir;
 use fastview_core::preview::{HexPreview, MAX_HEX_BYTES, read_head, read_hex_preview};
 use fastview_core::preview_cache::CacheKey;
 use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
+use fastview_core::rpa::RpaArchive;
 
 use crate::cli;
 use crate::office::Office;
@@ -368,6 +369,61 @@ fn file_url(path: &Path) -> String {
     format!("fastview://localhost/?p={encoded}")
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractResult {
+    pub dest: String,
+    pub files: usize,
+}
+
+/// Распаковка Ren'Py RPA рядом с архивом: <name>/ или <name> (1)/.
+#[tauri::command]
+pub async fn extract_archive(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<ExtractResult, String> {
+    let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !state.is_allowed(&canonical) {
+        return Err("path outside opened folder".into());
+    }
+
+    let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
+    if ext != "rpa" {
+        return Err("распаковка поддерживается только для .rpa".into());
+    }
+
+    let archive = RpaArchive::open(&canonical)?;
+    let parent = canonical
+        .parent()
+        .ok_or_else(|| "у архива нет родительской папки".to_string())?;
+    let stem = canonical
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let dest = unique_dir(parent, &stem);
+
+    let source = canonical.clone();
+    let target = dest.clone();
+    let files = tauri::async_runtime::spawn_blocking(move || archive.extract(&source, &target))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    Ok(ExtractResult {
+        dest: dest.to_string_lossy().into_owned(),
+        files,
+    })
+}
+
+fn unique_dir(parent: &Path, stem: &str) -> PathBuf {
+    let mut candidate = parent.join(stem);
+    let mut index = 1;
+    while candidate.exists() {
+        candidate = parent.join(format!("{stem} ({index})"));
+        index += 1;
+    }
+    candidate
+}
+
 #[tauri::command]
 pub fn get_settings() -> Settings {
     Settings::load()
@@ -400,4 +456,23 @@ pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), Str
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_dir;
+
+    #[test]
+    fn extract_dir_avoids_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+
+        assert_eq!(unique_dir(parent, "game"), parent.join("game"));
+
+        std::fs::create_dir(parent.join("game")).unwrap();
+        assert_eq!(unique_dir(parent, "game"), parent.join("game (1)"));
+
+        std::fs::create_dir(parent.join("game (1)")).unwrap();
+        assert_eq!(unique_dir(parent, "game"), parent.join("game (2)"));
+    }
 }
