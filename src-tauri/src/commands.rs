@@ -168,7 +168,7 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
     let cancel = state.begin_preview();
     if let Some(hit) = state.cached(&key) {
         let payload = to_payload(hit, &canonical, &state);
-        return finish_video(payload, &canonical, &state, cancel).await;
+        return finish_media(payload, &canonical, &state, cancel).await;
     }
 
     let render_path = canonical.clone();
@@ -191,13 +191,13 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
 
     state.store(key, rendered.clone());
     let payload = to_payload(rendered, &canonical, &state);
-    finish_video(payload, &canonical, &state, cancel).await
+    finish_media(payload, &canonical, &state, cancel).await
 }
 
 /// Для видео подменяет источник на H.264-прокси. Прокси создаётся в фоне
 /// (несколько секунд на клип); если пользователь уже перешёл к другому
 /// файлу, работа отменяется и вызов возвращает "cancelled".
-async fn finish_video(
+async fn finish_media(
     payload: PreviewPayload,
     source: &Path,
     state: &AppState,
@@ -210,6 +210,30 @@ async fn finish_video(
             video: true,
             ..
         } => (mime, size),
+        PreviewPayload::Image { size, .. } if video_proxy::needs_image_proxy(source) => {
+            // WebKitGTK не умеет AVIF/TIFF: показываем PNG-копию из кэша.
+            let source_path = source.to_path_buf();
+            let cache_dir = state.cache_dir().to_path_buf();
+            let converted = tauri::async_runtime::spawn_blocking(move || {
+                video_proxy::ensure_image_proxy(&source_path, &cache_dir)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+
+            let url = match converted {
+                Ok(Some(path)) => file_url(&path),
+                Ok(None) => file_url(source),
+                Err(error) => {
+                    crate::debug_log(&format!("image proxy failed: {error}"));
+                    file_url(source)
+                }
+            };
+            return Ok(PreviewPayload::Image {
+                url,
+                mime: "image/png".into(),
+                size,
+            });
+        }
         other => return Ok(other),
     };
 
@@ -283,9 +307,13 @@ pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<
         return Ok(());
     }
 
+    let prefetch_cache = state.cache_dir().to_path_buf();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
         let mut ready = Vec::new();
         for (path, key) in jobs {
+            if video_proxy::needs_image_proxy(&path) {
+                let _ = video_proxy::ensure_image_proxy(&path, &prefetch_cache);
+            }
             if worker_generation.load(Ordering::SeqCst) != expected {
                 break;
             }

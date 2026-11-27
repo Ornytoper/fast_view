@@ -315,6 +315,10 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
 
 /// Уменьшенная PNG-копия для списка файлов.
 fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
+    thumbnail_in_process(path, size).or_else(|| thumbnail_ffmpeg(path, size))
+}
+
+fn thumbnail_in_process(path: &Path, size: u32) -> Option<Vec<u8>> {
     let (width, height) = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -338,6 +342,40 @@ fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
         .write_to(&mut buffer, image::ImageFormat::Png)
         .ok()?;
     Some(buffer.into_inner())
+}
+
+/// Запасной путь для форматов, которые `image` не декодирует (AVIF, TIFF):
+/// уменьшенный PNG отдаёт ffmpeg.
+fn thumbnail_ffmpeg(path: &Path, size: u32) -> Option<Vec<u8>> {
+    if !crate::video_proxy::ffmpeg_available() {
+        return None;
+    }
+
+    let filter = format!("scale={size}:{size}:force_original_aspect_ratio=decrease");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &filter,
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+
+    if output.status.success() && !output.stdout.is_empty() {
+        Some(output.stdout)
+    } else {
+        None
+    }
 }
 
 fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
@@ -366,6 +404,48 @@ mod tests {
         assert!(!tmp.path().join("a.png").exists(), "самый старый удалён");
         assert!(!tmp.path().join("b.png").exists());
         assert!(tmp.path().join("c.png").exists());
+    }
+
+    #[test]
+    fn avif_thumbnail_falls_back_to_ffmpeg() {
+        if !crate::video_proxy::ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let png = tmp.path().join("src.png");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=320x240:rate=1")
+            .args(["-frames:v", "1"])
+            .arg(&png)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let avif = tmp.path().join("src.avif");
+        let encoded = std::process::Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&png)
+            .args(["-c:v", "libaom-av1", "-still-picture", "1", "-crf", "40"])
+            .arg(&avif)
+            .status();
+        if !encoded.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let data = thumbnail(&avif, 40).expect("миниатюра через ffmpeg");
+        assert!(data.starts_with(b"\x89PNG"));
+        let image = image::load_from_memory(&data).unwrap();
+        assert!(image.width() <= 40 && image.height() <= 40);
     }
 
     #[test]

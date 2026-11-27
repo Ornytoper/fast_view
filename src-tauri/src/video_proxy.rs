@@ -18,16 +18,84 @@ const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 /// Кадры-подложки маленькие, но их много: держим отдельный лимит.
 const MAX_POSTER_BYTES: u64 = 128 * 1024 * 1024;
 const POSTER_TIMEOUT: Duration = Duration::from_secs(10);
+/// Форматы, которые WebKitGTK не декодирует: их показываем PNG-копией.
+const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(15);
 const TRANSCODE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Транскодирование идёт по одному файлу за раз: при быстром листании
 /// прошлые задачи отменяются и не копят очередь.
 static TRANSCODE_LOCK: Mutex<()> = Mutex::new(());
+/// Конвертация картинок короткая, но и её не запускаем пачкой.
+static IMAGE_LOCK: Mutex<()> = Mutex::new(());
 
 /// WebKit на этой конфигурации стабильнее играет H.264/MP4, чем VP9/WebM,
 /// поэтому всё видео, кроме уже готового MP4, проигрывается через прокси.
 pub fn needs_proxy(path: &Path) -> bool {
     fastview_core::classify::extension(path).is_some_and(|ext| ext != "mp4")
+}
+
+/// WebKitGTK не декодирует AVIF и TIFF — их нужно перегнать в PNG.
+pub fn needs_image_proxy(path: &Path) -> bool {
+    matches!(
+        fastview_core::classify::extension(path).as_deref(),
+        Some("avif" | "tif" | "tiff")
+    )
+}
+
+/// PNG-копия картинки для показа в WebKit (кэшируется по пути и mtime).
+pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if !needs_image_proxy(source) || !ffmpeg_available() {
+        return Ok(None);
+    }
+
+    let dir = cache_dir.join("images");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = file_key(source);
+    let target = dir.join(format!("{key}.png"));
+    if target.exists() {
+        return Ok(Some(target));
+    }
+
+    let _guard = IMAGE_LOCK.lock().map_err(|e| e.to_string())?;
+    if target.exists() {
+        return Ok(Some(target));
+    }
+
+    let partial = dir.join(format!("{key}.part.png"));
+    let _ = fs::remove_file(&partial);
+    let mut child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(source)
+        .args(["-frames:v", "1", "-an"])
+        .arg(&partial)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+
+    let started = Instant::now();
+    let ok = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status.success(),
+            None if started.elapsed() > IMAGE_TIMEOUT => {
+                stop(&mut child);
+                break false;
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+
+    let size = fs::metadata(&partial).map(|meta| meta.len()).unwrap_or(0);
+    if ok && size > 0 {
+        fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+        evict(&dir, MAX_IMAGE_BYTES, &target);
+        return Ok(Some(target));
+    }
+
+    let _ = fs::remove_file(&partial);
+    Ok(None)
 }
 
 pub fn ffmpeg_available() -> bool {
@@ -219,7 +287,7 @@ fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
         .filter_map(|entry| {
             let path = entry.path();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            if name.contains(".part.") || !name.ends_with(".mp4") {
+            if name.contains(".part.") {
                 return None;
             }
             let meta = entry.metadata().ok()?;
@@ -329,6 +397,57 @@ mod tests {
 
         let again = ensure_poster(&source, tmp.path()).unwrap().unwrap();
         assert_eq!(poster, again, "повтор берётся из кэша");
+    }
+
+    #[test]
+    fn converts_avif_to_png_for_webkit() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let png = tmp.path().join("src.png");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=320x240:rate=1")
+            .args(["-frames:v", "1"])
+            .arg(&png)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let avif = tmp.path().join("src.avif");
+        let encoded = Command::new("ffmpeg")
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&png)
+            .args(["-c:v", "libaom-av1", "-still-picture", "1", "-crf", "40"])
+            .arg(&avif)
+            .status();
+        if !encoded.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        assert!(needs_image_proxy(&avif));
+        assert!(!needs_image_proxy(&png));
+
+        let proxy = ensure_image_proxy(&avif, tmp.path())
+            .unwrap()
+            .expect("png-копия создана");
+        let data = fs::read(&proxy).unwrap();
+        assert!(data.starts_with(b"\x89PNG"), "это PNG");
+        assert_eq!(
+            ensure_image_proxy(&avif, tmp.path()).unwrap().unwrap(),
+            proxy,
+            "повтор из кэша"
+        );
     }
 
     #[test]

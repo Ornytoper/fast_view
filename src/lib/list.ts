@@ -67,6 +67,7 @@ const THUMB_EXTS = new Set([
   "gif",
   "webp",
   "bmp",
+  "avif",
   "tif",
   "tiff",
 ]);
