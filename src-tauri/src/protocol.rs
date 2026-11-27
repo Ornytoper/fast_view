@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{
+        Arc, Condvar, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Instant, UNIX_EPOCH},
 };
 
@@ -19,6 +22,8 @@ const MAX_THUMB_SIDE: u32 = 512;
 /// В памяти держим последние миниатюры: перерисовка списка не должна
 /// заново декодировать 1080p-картинки.
 const THUMB_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// Дисковый кэш миниатюр не должен расти бесконечно.
+const THUMB_DISK_BYTES: u64 = 256 * 1024 * 1024;
 /// Одновременных декодов немного: иначе прокрутка большой папки занимает
 /// все ядра и превью открывается с задержкой.
 const THUMB_PARALLEL: usize = 3;
@@ -121,6 +126,42 @@ fn thumb_key(canonical: &Path, meta: &std::fs::Metadata, size: u32) -> String {
     format!("{}|{}|{}|{size}", canonical.display(), meta.len(), modified)
 }
 
+/// Удаляет самые старые миниатюры, пока каталог не уложится в лимит.
+fn evict_thumbs(directory: &Path, limit: u64) {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((
+                entry.path(),
+                meta.len(),
+                meta.modified().unwrap_or(std::time::UNIX_EPOCH),
+            ))
+        })
+        .collect();
+
+    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    if total <= limit {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, modified)| *modified);
+    for (path, size, _) in files {
+        if total <= limit {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            total -= size;
+        }
+    }
+}
+
 fn disk_key(key: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -161,6 +202,10 @@ fn thumbnail_cached(
     let data = thumbnail(canonical, size)?;
     if std::fs::create_dir_all(&directory).is_ok() {
         let _ = std::fs::write(&file, &data);
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(128) {
+            evict_thumbs(&directory, THUMB_DISK_BYTES);
+        }
     }
     thumb_cache().lock().unwrap().insert(key, data.clone());
     Some(data)
@@ -305,7 +350,23 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ThumbCache, thumbnail};
+    use super::{ThumbCache, evict_thumbs, thumbnail};
+
+    #[test]
+    fn disk_thumb_cache_is_trimmed_to_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, vec![0u8; 100]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        evict_thumbs(tmp.path(), 150);
+
+        assert!(!tmp.path().join("a.png").exists(), "самый старый удалён");
+        assert!(!tmp.path().join("b.png").exists());
+        assert!(tmp.path().join("c.png").exists());
+    }
 
     #[test]
     fn thumb_cache_hits_and_evicts_least_recently_used() {
