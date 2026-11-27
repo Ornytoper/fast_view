@@ -40,6 +40,18 @@ pub fn debug_log(line: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // NVDEC VP9 на некоторых системах создаёт пайплайн, но не выдаёт кадры
+    // (readyState=2, currentTime=0). Принудительно используем
+    // программный декодер (vp9dec/libvpx или avdec_vp9).
+    if std::env::var("FASTVIEW_GST_RANK").is_err() {
+        // Safety: runs before any thread spawn.
+        unsafe {
+            std::env::set_var(
+                "GST_PLUGIN_FEATURE_RANK",
+                "nvvp9dec:0,vavp9dec:0,vaapivp9dec:0",
+            );
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {

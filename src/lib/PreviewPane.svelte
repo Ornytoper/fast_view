@@ -64,6 +64,7 @@
     if (!active) {
       if (view.status === "closed" || showingOther) {
         element.pause();
+        void debugLog(`media paused (not active)`);
       }
       return;
     }
@@ -109,6 +110,7 @@
       }, 2500);
     };
 
+    element.addEventListener("pause", () => void debugLog(`video paused by user/engine`));
     element.addEventListener("canplay", tryPlay);
     element.addEventListener("loadeddata", tryPlay);
     element.addEventListener("error", scheduleRetry);
@@ -116,10 +118,17 @@
     // продолжится, а canplay/loadeddata снова вызовут play().
     tryPlay();
     armWatchdog();
+    const sample = () => {
+      void debugLog(`video time=${element.currentTime.toFixed(2)} paused=${element.paused} ready=${element.readyState} ended=${element.ended}`);
+    };
+    const sampleTimer = setTimeout(sample, 1500);
+    const sampleTimer2 = setTimeout(sample, 3000);
 
     return () => {
       cancelled = true;
       if (watchdog) clearTimeout(watchdog);
+      clearTimeout(sampleTimer);
+      clearTimeout(sampleTimer2);
       element.removeEventListener("canplay", tryPlay);
       element.removeEventListener("loadeddata", tryPlay);
       element.removeEventListener("error", scheduleRetry);

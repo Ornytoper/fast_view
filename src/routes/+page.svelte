@@ -148,7 +148,7 @@
         lastExtractDir,
         hoverAutoplay,
       }).catch(() => {});
-    }, 300);
+    }, 200);
   }
 
   type HistoryMode = "push" | "restore";
@@ -470,7 +470,7 @@
       if (!previewOpen) hoverPinned = false;
       hoverOwned = true;
       void openPreviewFor(entry);
-    }, 300);
+    }, 200);
   }
 
   function onRowHoverEnd(_entry: Entry) {
