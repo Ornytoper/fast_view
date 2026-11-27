@@ -5,12 +5,13 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import Breadcrumbs from "$lib/Breadcrumbs.svelte";
   import FileList from "$lib/FileList.svelte";
+  import ContextMenu from "$lib/ContextMenu.svelte";
+  import Dialogs from "$lib/Dialogs.svelte";
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
   import {
     bootstrap,
     createDir,
-    debugLog,
     createDirectory,
     extractArchive,
     getSettings,
@@ -50,6 +51,7 @@
     OpenRequest,
     PreviewState,
     Settings,
+    Dialog,
   } from "$lib/types";
 
   let dir = $state("");
@@ -103,15 +105,11 @@
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
-  type Dialog =
-    | { kind: "extract"; entry: Entry; result: ExtractResult | null }
-    | { kind: "extractFolder"; entry: Entry; parent: string }
-    | { kind: "rename"; entry: Entry }
-    | { kind: "newFolder" }
-    | { kind: "delete"; entries: Entry[] };
-
   let dialog = $state<Dialog | null>(null);
   let dialogValue = $state("");
+  let dialogPassword = $state("");
+  let passwordRequired = $state(false);
+  let passwordError = $state<string | null>(null);
   let dialogError = $state<string | null>(null);
   let dialogBusy = $state(false);
   let extractProgress = $state<ExtractProgress | null>(null);
@@ -136,7 +134,45 @@
     return sortEntries(filterEntries(base, query), sortKey, sortDesc);
   }
 
-  const filtered = $derived(visible(entries));
+  // Сортировка (дорогая, с localeCompare) отделена от фильтра по поиску:
+  // при вводе пересчитывается только дешёвый filter, а не sort всего списка.
+  const baseEntries = $derived(
+    showHidden
+      ? entries
+      : entries.filter((entry) => !entry.name.startsWith(".")),
+  );
+  const sortedEntries = $derived(sortEntries(baseEntries, sortKey, sortDesc));
+
+  // Дебаунс поиска: список фильтруется не на каждый нажатый символ, а после
+  // короткой паузы — в каталоге с тысячами записей это заметно дешевле.
+  let debouncedQuery = $state("");
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  $effect(() => {
+    // Читаем query синхронно, иначе эффект не перезапускается при вводе.
+    const value = query;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      if (debouncedQuery === value) return;
+      debouncedQuery = value;
+      // Список уже пересчитан под новый запрос — курсор и превью
+      // должны смотреть на его первую строку, а не на старую.
+      resetSelection(0);
+      if (!previewOpen) return;
+      const first = filtered[0];
+      if (first) void openPreviewFor(first);
+      else closePreview();
+    }, 120);
+
+    return () => {
+      if (searchTimer) {
+        clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+    };
+  });
+
+  const filtered = $derived(filterEntries(sortedEntries, debouncedQuery));
   const current = $derived(filtered[selected]);
   const selectionCount = $derived(
     filtered.reduce((count, entry) => count + (marked.has(entry.path) ? 1 : 0), 0),
@@ -570,12 +606,9 @@
   }
 
   function updateQuery(value: string) {
+    // Список обновится после дебаунса (см. $effect выше), тогда же
+    // сбросится курсор и обновится превью.
     query = value;
-    resetSelection(0);
-    if (!previewOpen) return;
-    const first = filtered[0];
-    if (first) void openPreviewFor(first);
-    else closePreview();
   }
 
   function setSort(key: SortKey) {
@@ -734,6 +767,9 @@
     dialogError = null;
     dialogBusy = false;
     extractProgress = null;
+    dialogPassword = "";
+    passwordRequired = false;
+    passwordError = null;
     const stem = entry.name.replace(/\.[^.]+$/, "");
     dialogValue = lastExtractDir || `${parentDir(entry.path)}/${stem}`;
     dialog = { kind: "extract", entry, result: null };
@@ -786,14 +822,34 @@
     extractProgress = null;
     const entry = dialog.entry;
     const target = dialogValue.trim();
+    const password = passwordRequired ? dialogPassword : "";
     try {
-      const result = await extractArchive(entry.path, target || undefined);
+      const result = await extractArchive(
+        entry.path,
+        target || undefined,
+        password || undefined,
+      );
       lastExtractDir = result.dest;
       persistSettings();
       dialog = { kind: "extract", entry, result };
+      passwordRequired = false;
+      dialogPassword = "";
+      passwordError = null;
       void refresh();
     } catch (error) {
-      dialogError = String(error);
+      const message = String(error);
+      if (message === "archive-password-required") {
+        // Архив зашифрован: показываем поле пароля в том же диалоге.
+        passwordRequired = true;
+        passwordError = null;
+        dialogError = null;
+      } else if (message === "archive-password-wrong") {
+        passwordRequired = true;
+        passwordError = $t("wrongPassword");
+        dialogError = null;
+      } else {
+        dialogError = message;
+      }
     } finally {
       dialogBusy = false;
       extractProgress = null;
@@ -967,7 +1023,6 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    void debugLog(`key code=${event.code} target=${(event.target as HTMLElement)?.tagName} previewOpen=${previewOpen} hoverOwned=${hoverOwned}`);
     if (isInteractive(event.target)) return;
     if (hoverOwned) keepHoverPreview();
 
@@ -1189,6 +1244,7 @@
       if (hoverTimer) clearTimeout(hoverTimer);
       if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
       if (preloadTimer) clearTimeout(preloadTimer);
+      if (searchTimer) clearTimeout(searchTimer);
       void unlistenOpen.then((off) => off());
       void unlistenClose.then((off) => off());
       void unlistenExtract.then((off) => off());
@@ -1363,260 +1419,46 @@
 </div>
 
 {#if menu && menuEntry}
-  <button
-    type="button"
-    class="menu-backdrop"
-    aria-label={$t("close")}
-    onclick={() => (menu = null)}
-    oncontextmenu={(event) => {
-      event.preventDefault();
-      menu = null;
-    }}
-  ></button>
-  <div class="context-menu" role="menu" style={`left: ${menu.x}px; top: ${menu.y}px`}>
-    {#if menuEntry.isDir && selectionCount <= 1}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          const entry = menuEntry;
-          menu = null;
-          if (entry) activate(entry);
-        }}>{$t("open")}</button
-      >
-    {/if}
-    {#if menuEntry.ext === "rpa" && selectionCount <= 1}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          const entry = menuEntry;
-          menu = null;
-          if (entry) openExtractDialog(entry);
-        }}>{$t("extract")}</button
-      >
-    {/if}
-    {#if !menuEntry.isDir && selectionCount <= 1}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          const entry = menuEntry;
-          menu = null;
-          if (entry) void openExternal(entry.path);
-        }}>{$t("openExternal")}</button
-      >
-    {/if}
-    <div class="menu-sep"></div>
-    {#if selectionCount <= 1}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          const entry = menuEntry;
-          menu = null;
-          if (entry) openRenameDialog(entry);
-        }}>{$t("rename")} <kbd>F2</kbd></button
-      >
-    {/if}
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => {
-        menu = null;
-        copySelection(false);
-      }}>{$t("copy")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+C</kbd></button
-    >
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => {
-        menu = null;
-        copySelection(true);
-      }}>{$t("cut")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+X</kbd></button
-    >
-    {#if clipboard}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() => {
-          menu = null;
-          void pasteClipboard();
-        }}>{$t("paste")} <kbd>Ctrl+V</kbd></button
-      >
-    {/if}
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => {
-        const entries = selectedEntries;
-        menu = null;
-        openDeleteDialog(entries);
-      }}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Del</kbd></button
-    >
-    <div class="menu-sep"></div>
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => openNewFolderDialog()}
-      >{$t("newFolder")} <kbd>Ctrl+Shift+N</kbd></button
-    >
-  </div>
+  <ContextMenu
+    {menu}
+    entry={menuEntry}
+    {selectionCount}
+    {clipboard}
+    {selectedEntries}
+    onclose={() => (menu = null)}
+    onopen={activate}
+    onextract={openExtractDialog}
+    onopenExternal={(entry) => void openExternal(entry.path)}
+    onrename={openRenameDialog}
+    oncopy={() => copySelection(false)}
+    oncut={() => copySelection(true)}
+    onpaste={() => void pasteClipboard()}
+    ondelete={openDeleteDialog}
+    onnewFolder={openNewFolderDialog}
+  />
 {/if}
 
 {#if dialog}
-  <div
-    class="modal-backdrop"
-    role="presentation"
-    onclick={() => {
-      if (!dialogBusy) dialog = null;
-    }}
-  >
-    <div
-      class="modal"
-      role="dialog"
-      aria-modal="true"
-      tabindex="-1"
-      onclick={(event) => event.stopPropagation()}
-      onkeydown={(event) => {
-        if (event.key === "Escape" && !dialogBusy) dialog = null;
-      }}
-    >
-      {#if dialog.kind === "extract"}
-        <h3>{$t("extractTitle")}</h3>
-        {#if dialog.result}
-          <p>{$t("extracted", { files: dialog.result.files })}</p>
-          <p class="meta extract-path">{dialog.result.dest}</p>
-          <div class="actions">
-            <button type="button" class="primary" onclick={openExtractedResult}>
-              {$t("openExtracted")}
-            </button>
-            <button type="button" onclick={() => (dialog = null)}>{$t("close")}</button>
-          </div>
-        {:else}
-          <p class="meta">{dialog.entry.name}</p>
-          {#if dialogBusy}
-            <div class="progress">
-              <div
-                class="progress-fill"
-                class:indeterminate={extractPercent === null}
-                style={extractPercent === null ? "" : `width: ${extractPercent}%`}
-              ></div>
-            </div>
-            <p class="meta progress-label">
-              {#if !extractProgress}
-                {$t("extracting")}
-              {:else}
-                {#if extractPercent !== null}{extractPercent}% ·{" "}{/if}{$t(
-                  "filesProgress",
-                  {
-                    done: extractProgress.done_files,
-                    total: extractProgress.total_files,
-                  },
-                )}
-              {/if}
-            </p>
-          {/if}
-          <label class="field"
-            >{$t("extractTo")}
-            <input bind:value={dialogValue} onkeydown={dialogKeydown} />
-          </label>
-          <div class="actions">
-            <button
-              type="button"
-              disabled={dialogBusy}
-              onclick={openExtractFolderDialog}>{$t("createFolder")}</button
-            >
-            <button
-              type="button"
-              disabled={dialogBusy}
-              onclick={() => void browseForDir()}>{$t("browse")}</button
-            >
-            <button
-              type="button"
-              class="primary"
-              disabled={dialogBusy}
-              onclick={() => void runExtract()}
-            >
-              {dialogBusy ? $t("extracting") : $t("extract")}
-            </button>
-            <button
-              type="button"
-              disabled={dialogBusy}
-              onclick={() => (dialog = null)}>{$t("cancel")}</button
-            >
-          </div>
-        {/if}
-      {:else if dialog.kind === "extractFolder"}
-        <h3>{$t("createFolder")}</h3>
-        <p class="meta extract-path">{dialog.parent}</p>
-        <label class="field"
-          >{$t("newFolder")}
-          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
-        </label>
-        <div class="actions">
-          <button
-            type="button"
-            class="primary"
-            disabled={dialogBusy}
-            onclick={() => void runExtractFolder()}
-          >
-            {$t("createFolder")}
-          </button>
-          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
-        </div>
-      {:else if dialog.kind === "rename"}
-        <h3>{$t("rename")}</h3>
-        <label class="field"
-          >{$t("rename")}
-          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
-        </label>
-        <div class="actions">
-          <button type="button" class="primary" disabled={dialogBusy} onclick={() => void runRename()}>
-            {$t("save")}
-          </button>
-          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
-        </div>
-      {:else if dialog.kind === "newFolder"}
-        <h3>{$t("newFolder")}</h3>
-        <label class="field"
-          >{$t("newFolder")}
-          <input bind:value={dialogValue} onkeydown={dialogKeydown} />
-        </label>
-        <div class="actions">
-          <button
-            type="button"
-            class="primary"
-            disabled={dialogBusy}
-            onclick={() => void runNewFolder()}
-          >
-            {$t("save")}
-          </button>
-          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
-        </div>
-      {:else if dialog.kind === "delete"}
-        {#if dialog.entries.length > 1}
-          <h3>{$t("deleteTitleMany")}</h3>
-          <p>{$t("deleteCount", { count: dialog.entries.length })} · {$t("deleteHint")}</p>
-        {:else}
-          <h3>{$t("deleteTitle", { name: dialog.entries[0]?.name ?? "" })}</h3>
-          <p>{$t("deleteHint")}</p>
-        {/if}
-        <div class="actions">
-          <button
-            type="button"
-            class="primary danger"
-            disabled={dialogBusy}
-            onclick={() => void runDelete()}
-          >
-            {$t("delete")}
-          </button>
-          <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
-        </div>
-      {/if}
-      {#if dialogError}
-        <p class="error">{dialogError}</p>
-      {/if}
-    </div>
-  </div>
+  <Dialogs
+    {dialog}
+    busy={dialogBusy}
+    bind:value={dialogValue}
+    error={dialogError}
+    progress={extractProgress}
+    percent={extractPercent}
+    passwordRequired={passwordRequired}
+    bind:password={dialogPassword}
+    passwordError={passwordError}
+    onclose={() => (dialog = null)}
+    onsubmit={() => void dialogSubmit()}
+    onkeydown={dialogKeydown}
+    onopenExtractFolder={openExtractFolderDialog}
+    onrunExtractFolder={() => void runExtractFolder()}
+    onbrowse={() => void browseForDir()}
+    onrunExtract={() => void runExtract()}
+    onopenResult={openExtractedResult}
+    onrunRename={() => void runRename()}
+    onrunNewFolder={() => void runNewFolder()}
+    onrunDelete={() => void runDelete()}
+  />
 {/if}

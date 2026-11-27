@@ -1,0 +1,220 @@
+<script lang="ts">
+  import { t } from "$lib/i18n";
+  import type { Dialog, ExtractProgress } from "$lib/types";
+
+  let {
+    dialog,
+    busy,
+    value = $bindable(""),
+    error,
+    progress,
+    percent,
+    passwordRequired,
+    password = $bindable(""),
+    passwordError,
+    onclose,
+    onsubmit,
+    onkeydown,
+    onopenExtractFolder,
+    onrunExtractFolder,
+    onbrowse,
+    onrunExtract,
+    onopenResult,
+    onrunRename,
+    onrunNewFolder,
+    onrunDelete,
+  }: {
+    dialog: Dialog;
+    busy: boolean;
+    value?: string;
+    error: string | null;
+    progress: ExtractProgress | null;
+    percent: number | null;
+    passwordRequired: boolean;
+    password?: string;
+    passwordError: string | null;
+    onclose: () => void;
+    onsubmit: () => void;
+    onkeydown: (event: KeyboardEvent) => void;
+    onopenExtractFolder: () => void;
+    onrunExtractFolder: () => void;
+    onbrowse: () => void;
+    onrunExtract: () => void;
+    onopenResult: () => void;
+    onrunRename: () => void;
+    onrunNewFolder: () => void;
+    onrunDelete: () => void;
+  } = $props();
+
+  let passwordInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    if (passwordRequired) passwordInput?.focus();
+  });
+</script>
+
+<div
+  class="modal-backdrop"
+  role="presentation"
+  onclick={() => {
+    if (!busy) onclose();
+  }}
+>
+  <div
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    onclick={(event) => event.stopPropagation()}
+    onkeydown={(event) => {
+      if (event.key === "Escape" && !busy) onclose();
+    }}
+  >
+    {#if dialog.kind === "extract"}
+      <h3>{$t("extractTitle")}</h3>
+      {#if dialog.result}
+        <p>{$t("extracted", { files: dialog.result.files })}</p>
+        <p class="meta extract-path">{dialog.result.dest}</p>
+        <div class="actions">
+          <button type="button" class="primary" onclick={onopenResult}>
+            {$t("openExtracted")}
+          </button>
+          <button type="button" onclick={onclose}>{$t("close")}</button>
+        </div>
+      {:else}
+        <p class="meta">{dialog.entry.name}</p>
+        {#if busy}
+          <div class="progress">
+            <div
+              class="progress-fill"
+              class:indeterminate={percent === null}
+              style={percent === null ? "" : `width: ${percent}%`}
+            ></div>
+          </div>
+          <p class="meta progress-label">
+            {#if !progress}
+              {$t("extracting")}
+            {:else}
+              {#if percent !== null}{percent}% ·{" "}{/if}{$t(
+                "filesProgress",
+                {
+                  done: progress.done_files,
+                  total: progress.total_files,
+                },
+              )}
+            {/if}
+          </p>
+        {/if}
+        <label class="field"
+          >{$t("extractTo")}
+          <input bind:value onkeydown={onkeydown} />
+        </label>
+        {#if passwordRequired}
+          <p class="meta">{$t("passwordHint")}</p>
+          <label class="field"
+            >{$t("password")}
+            <input
+              type="password"
+              bind:this={passwordInput}
+              bind:value={password}
+              onkeydown={onkeydown}
+              autocomplete="off"
+            />
+          </label>
+          {#if passwordError}
+            <p class="error">{passwordError}</p>
+          {/if}
+        {/if}
+        <div class="actions">
+          <button
+            type="button"
+            disabled={busy}
+            onclick={onopenExtractFolder}>{$t("createFolder")}</button
+          >
+          <button
+            type="button"
+            disabled={busy}
+            onclick={onbrowse}>{$t("browse")}</button
+          >
+          <button
+            type="button"
+            class="primary"
+            disabled={busy}
+            onclick={onrunExtract}
+          >
+            {busy ? $t("extracting") : $t("extract")}
+          </button>
+          <button type="button" disabled={busy} onclick={onclose}>{$t("cancel")}</button>
+        </div>
+      {/if}
+    {:else if dialog.kind === "extractFolder"}
+      <h3>{$t("createFolder")}</h3>
+      <p class="meta extract-path">{dialog.parent}</p>
+      <label class="field"
+        >{$t("newFolder")}
+        <input bind:value onkeydown={onkeydown} />
+      </label>
+      <div class="actions">
+        <button
+          type="button"
+          class="primary"
+          disabled={busy}
+          onclick={onrunExtractFolder}
+        >
+          {$t("createFolder")}
+        </button>
+        <button type="button" onclick={onclose}>{$t("cancel")}</button>
+      </div>
+    {:else if dialog.kind === "rename"}
+      <h3>{$t("rename")}</h3>
+      <label class="field"
+        >{$t("rename")}
+        <input bind:value onkeydown={onkeydown} />
+      </label>
+      <div class="actions">
+        <button type="button" class="primary" disabled={busy} onclick={onrunRename}>
+          {$t("save")}
+        </button>
+        <button type="button" onclick={onclose}>{$t("cancel")}</button>
+      </div>
+    {:else if dialog.kind === "newFolder"}
+      <h3>{$t("newFolder")}</h3>
+      <label class="field"
+        >{$t("newFolder")}
+        <input bind:value onkeydown={onkeydown} />
+      </label>
+      <div class="actions">
+        <button
+          type="button"
+          class="primary"
+          disabled={busy}
+          onclick={onrunNewFolder}
+        >
+          {$t("save")}
+        </button>
+        <button type="button" onclick={onclose}>{$t("cancel")}</button>
+      </div>
+    {:else if dialog.kind === "delete"}
+      {#if dialog.entries.length > 1}
+        <h3>{$t("deleteTitleMany")}</h3>
+        <p>{$t("deleteCount", { count: dialog.entries.length })} · {$t("deleteHint")}</p>
+      {:else}
+        <h3>{$t("deleteTitle", { name: dialog.entries[0]?.name ?? "" })}</h3>
+        <p>{$t("deleteHint")}</p>
+      {/if}
+      <div class="actions">
+        <button
+          type="button"
+          class="primary danger"
+          disabled={busy}
+          onclick={onrunDelete}
+        >
+          {$t("delete")}
+        </button>
+        <button type="button" onclick={onclose}>{$t("cancel")}</button>
+      </div>
+    {/if}
+    {#if error}
+      <p class="error">{error}</p>
+    {/if}
+  </div>
+</div>

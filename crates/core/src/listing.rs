@@ -1,4 +1,13 @@
-use std::{fs, io, path::Path, time::UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::Path,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::UNIX_EPOCH,
+};
 
 use serde::Serialize;
 
@@ -59,8 +68,41 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             size,
             modified_ms,
             ext: extension(&path),
-            has_subdirs: is_dir && has_subdirs(&path),
+            has_subdirs: false,
         });
+    }
+
+    // `has_subdirs` сканирует содержимое каждой папки — для каталога с
+    // тысячами подпапок это доминирующая часть листинга. Сканируем только
+    // реальные папки и параллельно, ограничив число потоков, чтобы не
+    // порождать поток на каждую запись.
+    let dir_indices: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.is_dir)
+        .map(|(index, _)| index)
+        .collect();
+
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(HashMap::<usize, bool>::new());
+    std::thread::scope(|scope| {
+        let thread_count = dir_indices.len().min(num_cpus());
+        for _ in 0..thread_count {
+            scope.spawn(|| {
+                loop {
+                    let slot = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&index) = dir_indices.get(slot) else {
+                        break;
+                    };
+                    let path = Path::new(&entries[index].path);
+                    results.lock().unwrap().insert(index, has_subdirs(path));
+                }
+            });
+        }
+    });
+
+    for (index, value) in results.into_inner().unwrap() {
+        entries[index].has_subdirs = value;
     }
 
     entries.sort_by(|a, b| {
@@ -70,6 +112,13 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
     });
 
     Ok(entries)
+}
+
+fn num_cpus() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8)
 }
 
 #[cfg(test)]

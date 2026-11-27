@@ -6,12 +6,14 @@ use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use fastview_core::render::OfficeConverter;
 
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Дисковый кэш офисных PDF не должен расти бесконечно.
+const OFFICE_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Ключ кэша: путь + mtime + размер.
 pub fn file_key(path: &Path) -> String {
@@ -88,7 +90,47 @@ impl OfficeConverter for Office {
         }
         let _ = fs::remove_dir_all(&work);
 
+        evict(&output_dir, OFFICE_CACHE_BYTES, &target);
+
         Ok(target)
+    }
+}
+
+/// Удаляет самые старые PDF из офисного кэша, пока он не уложится в лимит.
+fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let path = entry.path();
+            // Не трогаем временные рабочие каталоги `work-*`.
+            if path.is_dir() || !path.extension().is_some_and(|ext| ext == "pdf") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((path, meta.len(), modified))
+        })
+        .collect();
+
+    let mut total: u64 = files.iter().map(|(_, size, _)| *size).sum();
+    if total <= max_bytes {
+        return;
+    }
+
+    files.sort_by_key(|(_, _, modified)| *modified);
+    for (path, size, _) in files {
+        if total <= max_bytes {
+            break;
+        }
+        if path.as_path() == keep {
+            continue;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
     }
 }
 

@@ -92,13 +92,28 @@ fn looks_like_utf16(head: &[u8]) -> bool {
         return false;
     }
     let pairs = head.len() / 2;
-    let even: Vec<u8> = head.iter().step_by(2).copied().collect();
-    let odd: Vec<u8> = head.iter().skip(1).step_by(2).copied().collect();
 
-    let even_zeros = even.iter().filter(|b| **b == 0).count();
-    let odd_zeros = odd.iter().filter(|b| **b == 0).count();
-    let even_printable = even.iter().filter(|b| is_printable_text_byte(**b)).count();
-    let odd_printable = odd.iter().filter(|b| is_printable_text_byte(**b)).count();
+    // Один проход без аллокаций: считаем нули и printable-байты отдельно
+    // по чётным и нечётным позициям (UTF-16LE/UTF-16BE с нулями в одной
+    // из половин).
+    let mut even_zeros = 0usize;
+    let mut odd_zeros = 0usize;
+    let mut even_printable = 0usize;
+    let mut odd_printable = 0usize;
+
+    for (index, &byte) in head.iter().enumerate() {
+        if index % 2 == 0 {
+            if byte == 0 {
+                even_zeros += 1;
+            } else if is_printable_text_byte(byte) {
+                even_printable += 1;
+            }
+        } else if byte == 0 {
+            odd_zeros += 1;
+        } else if is_printable_text_byte(byte) {
+            odd_printable += 1;
+        }
+    }
 
     // Одна половина — нули, другая — осмысленный ASCII.
     // Проверка на printable отсекает бинарники из нулей (ISO, образы дисков).

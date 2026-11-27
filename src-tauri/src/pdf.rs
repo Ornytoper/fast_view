@@ -2,11 +2,15 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    time::SystemTime,
 };
 
 use fastview_core::render::{MAX_PDF_PAGES, PdfPageRenderer, PdfRendered};
 
 use crate::office::file_key;
+
+/// Дисковый кэш PDF-страниц не должен расти бесконечно.
+const PDF_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Рендер страниц PDF в PNG через poppler, с кэшем на диске.
 pub struct PdfPages {
@@ -61,6 +65,7 @@ impl PdfPageRenderer for PdfPages {
         pages.truncate(MAX_PDF_PAGES);
 
         fs::write(dir.join("count"), page_count.to_string()).ok();
+        evict(&self.cache_dir.join("pdf"), PDF_CACHE_BYTES, &dir);
 
         Ok(PdfRendered {
             truncated: page_count > pages.len() as u32,
@@ -100,6 +105,69 @@ fn png_pages(dir: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     pages.sort();
     pages
+}
+
+/// Удаляет самые старые подкаталоги PDF-кэша, пока он не уложится в лимит.
+/// Каждый документ лежит в своём подкаталоге `<hash>/`.
+fn evict(cache_root: &Path, max_bytes: u64, keep: &Path) {
+    let Ok(entries) = fs::read_dir(cache_root) else {
+        return;
+    };
+    let mut dirs: Vec<(PathBuf, u64, SystemTime)> = entries
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_dir() {
+                return None;
+            }
+            let size = dir_size(&path);
+            let modified = entry
+                .metadata()
+                .ok()?
+                .modified()
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((path, size, modified))
+        })
+        .collect();
+
+    let mut total: u64 = dirs.iter().map(|(_, size, _)| *size).sum();
+    if total <= max_bytes {
+        return;
+    }
+
+    dirs.sort_by_key(|(_, _, modified)| *modified);
+    for (path, size, _) in dirs {
+        if total <= max_bytes {
+            break;
+        }
+        if path.as_path() == keep {
+            continue;
+        }
+        if fs::remove_dir_all(&path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    fn walk(dir: &Path, total: &mut u64) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_dir() {
+                    walk(&path, total);
+                } else if meta.is_file() {
+                    *total += meta.len();
+                }
+            }
+        }
+    }
+    let mut total = 0;
+    walk(dir, &mut total);
+    total
 }
 
 fn pdf_page_count(pdf: &Path) -> Result<u32, String> {

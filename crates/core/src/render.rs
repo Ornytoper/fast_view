@@ -9,7 +9,7 @@ use std::{
 use crate::{
     classify::{Classification, FileKind, classify},
     formats::{ArchiveData, TableData, list_archive, read_table},
-    preview::{TextPreview, read_head, read_text_preview},
+    preview::{TextPreview, read_head, read_text_preview_with_head},
 };
 
 /// Больше этого размера картинка не отдаётся инлайном (для превью хватает миниатюр).
@@ -113,11 +113,15 @@ impl RenderedPreview {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderContext<'a> {
     pub max_text_bytes: usize,
     pub cancel: Option<Arc<AtomicBool>>,
     pub office: Option<&'a dyn OfficeConverter>,
     pub pdf: Option<&'a dyn PdfPageRenderer>,
+    /// Голова файла (первые 8 КБ), прочитанная классификатором. Позволяет
+    /// текстовому рендереру не открывать файл второй раз.
+    pub head: Vec<u8>,
 }
 
 impl Default for RenderContext<'_> {
@@ -127,6 +131,7 @@ impl Default for RenderContext<'_> {
             cancel: None,
             office: None,
             pdf: None,
+            head: Vec::new(),
         }
     }
 }
@@ -183,7 +188,10 @@ impl Renderer for TextRenderer {
         if ctx.cancelled() {
             return Err("cancelled".into());
         }
-        let text = read_text_preview(path, ctx.max_text_bytes).map_err(|e| e.to_string())?;
+        // Голова файла уже прочитана классификатором — передаём её,
+        // чтобы не открывать файл заново для детекции кодировки.
+        let text = read_text_preview_with_head(path, ctx.max_text_bytes, &ctx.head)
+            .map_err(|e| e.to_string())?;
         if ctx.cancelled() {
             return Err("cancelled".into());
         }
@@ -479,7 +487,14 @@ pub fn render_preview(path: &Path, ctx: &RenderContext<'_>) -> Result<RenderedPr
         .find(|renderer| renderer.supports(&class))
         .unwrap_or(&FALLBACK_RENDERER);
 
-    renderer.render(path, &class, ctx)
+    let ctx = RenderContext {
+        head,
+        max_text_bytes: ctx.max_text_bytes,
+        cancel: ctx.cancel.clone(),
+        office: ctx.office,
+        pdf: ctx.pdf,
+    };
+    renderer.render(path, &class, &ctx)
 }
 
 #[cfg(test)]

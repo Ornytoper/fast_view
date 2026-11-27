@@ -27,8 +27,8 @@ export const setSettings = (settings: Settings) =>
   invoke<void>("set_settings", { settings });
 export const resolvePath = (path: string) =>
   invoke<OpenRequest>("resolve_path", { path });
-export const extractArchive = (path: string, dest?: string) =>
-  invoke<ExtractResult>("extract_archive", { path, dest });
+export const extractArchive = (path: string, dest?: string, password?: string) =>
+  invoke<ExtractResult>("extract_archive", { path, dest, password });
 export const createDirectory = (path: string) =>
   invoke<string>("create_directory", { path });
 export const createDir = (parent: string, name: string) =>

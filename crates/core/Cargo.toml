@@ -3,6 +3,7 @@ name = "fastview-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 description = "Core (GUI-free) logic for fastview"
 
 [dependencies]
@@ -17,7 +18,7 @@ zip = "9"
 tar = "0.4"
 flate2 = "1"
 serde-pickle = "1"
-sevenz-rust = "0.6"
+sevenz-rust = { version = "0.6", features = ["aes256"] }
 
 [dev-dependencies]
 tempfile = "3"

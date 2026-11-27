@@ -4,9 +4,9 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use fastview_core::classify::mime_for_path;
@@ -17,6 +17,13 @@ use crate::range::parse_range;
 const MAX_TOKENS: usize = 256;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const STREAM_CHUNK: usize = 256 * 1024;
+/// Число потоков-обработчиков: медиа-запросы короткие, и неограниченный
+/// спавн потока на каждое соединение (особенно при активном seeking)
+/// напрасно плодил бы потоки.
+const WORKER_THREADS: usize = 4;
+/// Таймаут чтения заголовков: защищает от зависших соединений, которые
+/// держали бы поток-обработчик бесконечно.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Локальный HTTP-сервер только для медиа: WebKit не умеет играть видео
 /// с кастомной схемы `fastview://`, а по HTTP работает Range и seeking.
@@ -31,23 +38,73 @@ struct TokenStore {
     order: VecDeque<String>,
 }
 
+/// Очередь соединений для фиксированного пула потоков.
+struct WorkerPool {
+    queue: Mutex<VecDeque<TcpStream>>,
+    notify: Condvar,
+    shutting_down: Mutex<bool>,
+}
+
+impl WorkerPool {
+    fn new(size: usize, tokens: Arc<Mutex<TokenStore>>) -> Arc<Self> {
+        let pool = Arc::new(Self {
+            queue: Mutex::new(VecDeque::new()),
+            notify: Condvar::new(),
+            shutting_down: Mutex::new(false),
+        });
+
+        for _ in 0..size {
+            let pool = pool.clone();
+            let tokens = tokens.clone();
+            thread::spawn(move || pool.worker_loop(&tokens));
+        }
+
+        pool
+    }
+
+    fn worker_loop(&self, tokens: &Arc<Mutex<TokenStore>>) {
+        loop {
+            let stream = {
+                let mut queue = self.queue.lock().unwrap();
+                loop {
+                    if *self.shutting_down.lock().unwrap() {
+                        return;
+                    }
+                    if let Some(stream) = queue.pop_front() {
+                        break stream;
+                    }
+                    queue = self.notify.wait(queue).unwrap();
+                }
+            };
+            let _ = handle_client(stream, tokens);
+        }
+    }
+
+    fn submit(&self, stream: TcpStream) {
+        let mut queue = self.queue.lock().unwrap();
+        queue.push_back(stream);
+        self.notify.notify_one();
+    }
+}
+
 impl MediaServer {
     pub fn start() -> std::io::Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
         let tokens = Arc::new(Mutex::new(TokenStore::default()));
 
+        let pool = WorkerPool::new(WORKER_THREADS, tokens.clone());
         let shared = tokens.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let shared = shared.clone();
-                thread::spawn(move || {
-                    let _ = handle_client(stream, &shared);
-                });
+                pool.submit(stream);
             }
         });
 
-        Ok(Self { port, tokens })
+        Ok(Self {
+            port,
+            tokens: shared,
+        })
     }
 
     /// Выдаёт одноразовый (по жизни сессии) URL для файла.
@@ -90,6 +147,9 @@ fn new_token(path: &Path) -> String {
 }
 
 fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std::io::Result<()> {
+    // Ограничиваем время ожидания: зависший клиент не должен блокировать
+    // поток-обработчик навсегда.
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let mut reader = BufReader::new(stream.try_clone()?);
 
     let mut request_line = String::new();

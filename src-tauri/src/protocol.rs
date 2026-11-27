@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, OnceLock,
@@ -67,6 +67,7 @@ fn slots() -> &'static Slots {
 struct ThumbCache {
     limit: usize,
     entries: HashMap<String, (Arc<Vec<u8>>, Instant)>,
+    order: VecDeque<String>,
     bytes: usize,
 }
 
@@ -81,6 +82,7 @@ impl ThumbCache {
         Self {
             limit,
             entries: HashMap::new(),
+            order: VecDeque::new(),
             bytes: 0,
         }
     }
@@ -88,20 +90,29 @@ impl ThumbCache {
     fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
         let (data, used) = self.entries.get_mut(key)?;
         *used = Instant::now();
+        // Обновляем позицию в LRU-очереди за O(n), но при вытеснении ниже
+        // мы уже не ищем минимум по всей карте.
+        if let Some(position) = self.order.iter().position(|existing| existing == key) {
+            self.order.remove(position);
+            self.order.push_back(key.to_string());
+        }
         Some(Arc::clone(data))
     }
 
     fn insert(&mut self, key: String, data: Vec<u8>) {
+        // Повторная вставка того же ключа: вычитаем старый вес.
+        if let Some((old, _)) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.len());
+            self.order.retain(|existing| existing != &key);
+        }
+
         self.bytes += data.len();
-        self.entries.insert(key, (Arc::new(data), Instant::now()));
+        self.entries
+            .insert(key.clone(), (Arc::new(data), Instant::now()));
+        self.order.push_back(key);
 
         while self.bytes > self.limit {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, used))| *used)
-                .map(|(key, _)| key.clone());
-            let Some(oldest) = oldest else {
+            let Some(oldest) = self.order.pop_front() else {
                 break;
             };
             if let Some((data, _)) = self.entries.remove(&oldest) {
@@ -319,12 +330,16 @@ fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
 }
 
 fn thumbnail_in_process(path: &Path, size: u32) -> Option<Vec<u8>> {
-    let (width, height) = image::ImageReader::open(path)
+    // Сначала читаем только заголовок: так гигантская картинка
+    // отсекается до полного декодирования. Само декодирование — ниже.
+    let reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
-        .ok()?
-        .into_dimensions()
         .ok()?;
+
+    // Проверяем размеры ДО полного декодирования, чтобы гигантские
+    // картинки не съедали память целиком.
+    let (width, height) = reader.into_dimensions().ok()?;
     if u64::from(width) * u64::from(height) > MAX_THUMB_PIXELS {
         return None;
     }

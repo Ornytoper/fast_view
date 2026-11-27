@@ -37,28 +37,51 @@ pub fn read_head(path: &Path, n: usize) -> io::Result<Vec<u8>> {
 }
 
 pub fn read_text_preview(path: &Path, max_bytes: usize) -> io::Result<TextPreview> {
-    let size = fs::metadata(path)?.len();
-    let mut file = File::open(path)?;
+    read_text_preview_with_head(path, max_bytes, &[])
+}
 
+/// То же, что `read_text_preview`, но первые байты файла уже прочитаны
+/// (`head` от классификатора). Это избавляет от второго открытия файла:
+/// продолжаем читать с того места, где закончилась голова.
+pub fn read_text_preview_with_head(
+    path: &Path,
+    max_bytes: usize,
+    head: &[u8],
+) -> io::Result<TextPreview> {
+    let size = fs::metadata(path)?.len();
+
+    // Если голова уже покрывает весь нужный объём — файл открывать не нужно.
+    if head.len() >= max_bytes.min(size as usize) {
+        let truncated = size > max_bytes as u64;
+        let bytes = &head[..max_bytes.min(head.len())];
+        return Ok(decode_preview(bytes, truncated, size));
+    }
+
+    let mut file = File::open(path)?;
     let mut bytes = Vec::with_capacity(max_bytes.min(size as usize) + 1);
+    bytes.extend_from_slice(head);
     file.by_ref()
-        .take(max_bytes as u64 + 1)
+        .take(max_bytes as u64 + 1 - head.len() as u64)
         .read_to_end(&mut bytes)?;
 
     let truncated = bytes.len() > max_bytes || size > max_bytes as u64;
     bytes.truncate(max_bytes);
 
-    let mut detector = chardetng::EncodingDetector::new();
-    detector.feed(&bytes, !truncated);
-    let encoding: &'static Encoding = detector.guess(None, !truncated);
-    let (text, _, _) = encoding.decode(&bytes);
+    Ok(decode_preview(&bytes, truncated, size))
+}
 
-    Ok(TextPreview {
+fn decode_preview(bytes: &[u8], truncated: bool, size: u64) -> TextPreview {
+    let mut detector = chardetng::EncodingDetector::new();
+    detector.feed(bytes, !truncated);
+    let encoding: &'static Encoding = detector.guess(None, !truncated);
+    let (text, _, _) = encoding.decode(bytes);
+
+    TextPreview {
         text: text.into_owned(),
         encoding: encoding.name().to_string(),
         truncated,
         size,
-    })
+    }
 }
 
 pub fn read_hex_preview(path: &Path, max_bytes: usize) -> io::Result<HexPreview> {

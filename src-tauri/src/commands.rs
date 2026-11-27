@@ -385,12 +385,19 @@ fn cache_key(path: &Path, meta: &std::fs::Metadata) -> CacheKey {
 }
 
 fn is_prefetchable(path: &Path) -> bool {
-    const HEAVY: &[&str] = &[
-        "pdf", "doc", "docx", "odt", "rtf", "ppt", "pptx", "odp", "zip", "tar", "gz", "tgz", "bz2",
-        "xz", "7z", "rar", "zst", "ttf", "otf", "woff", "woff2", "html", "htm", "mp3", "wav",
-        "ogg", "flac", "mp4", "webm", "mkv", "avi", "mov",
-    ];
-    fastview_core::classify::extension(path).is_none_or(|ext| !HEAVY.contains(&ext.as_str()))
+    // Вместо дублирующего списка расширений определяем по классификации:
+    // предзагружаем только лёгкие форматы (текст, картинка, таблица), которые
+    // рендерятся быстро. PDF/офис/архивы/медиа/шрифты/HTML пропускаем — их
+    // конвертация дорогая и не должна запускаться при листании соседей.
+    use fastview_core::classify::FileKind;
+
+    let Ok(head) = read_head(path, 8192) else {
+        return false;
+    };
+    matches!(
+        fastview_core::classify::classify(path, &head, false).kind,
+        FileKind::Text | FileKind::Image | FileKind::Table
+    )
 }
 
 fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> PreviewPayload {
@@ -478,6 +485,7 @@ pub async fn extract_archive(
     state: State<'_, AppState>,
     path: String,
     dest: Option<String>,
+    password: Option<String>,
 ) -> Result<ExtractResult, String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
@@ -520,10 +528,16 @@ pub async fn extract_archive(
 
     let source = canonical.clone();
     let target = dest.clone();
+    let password = password.filter(|value| !value.is_empty());
     let files = tauri::async_runtime::spawn_blocking(move || {
-        fastview_core::archive_extract::extract_with_progress(&source, &target, |progress| {
-            let _ = app.emit("extract-progress", progress);
-        })
+        fastview_core::archive_extract::extract_with_password(
+            &source,
+            &target,
+            password.as_deref(),
+            |progress| {
+                let _ = app.emit("extract-progress", progress);
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -843,7 +857,27 @@ pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_recursive, sanitize_name, unique_dir, unique_target};
+    use super::{copy_recursive, is_prefetchable, sanitize_name, unique_dir, unique_target};
+
+    #[test]
+    fn prefetchable_is_light_formats_only() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let text = tmp.path().join("note.txt");
+        std::fs::write(&text, "hello").unwrap();
+        assert!(is_prefetchable(&text), "текст можно предзагружать");
+
+        let png = tmp.path().join("pixel.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(is_prefetchable(&png), "картинку можно предзагружать");
+
+        // Тяжёлые форматы не предзагружаются, даже если конвертер установлен.
+        for name in ["doc.docx", "movie.mp4", "archive.zip", "font.ttf"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"PK\x03\x04").unwrap();
+            assert!(!is_prefetchable(&path), "{name} не должен предзагружаться");
+        }
+    }
 
     #[test]
     fn sanitize_rejects_paths() {

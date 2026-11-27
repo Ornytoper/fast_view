@@ -158,3 +158,11 @@ export type ExtractProgress = {
   done_files: number;
   total_files: number;
 };
+
+/** Состояние модального диалога. */
+export type Dialog =
+  | { kind: "extract"; entry: Entry; result: ExtractResult | null }
+  | { kind: "extractFolder"; entry: Entry; parent: string }
+  | { kind: "rename"; entry: Entry }
+  | { kind: "newFolder" }
+  | { kind: "delete"; entries: Entry[] };
