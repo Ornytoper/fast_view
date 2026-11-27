@@ -20,6 +20,10 @@ pub fn debug_log(line: &str) {
     let Ok(path) = std::env::var("FASTVIEW_DEBUG_LOG") else {
         return;
     };
+    // Несколько потоков (медиасервер, ffmpeg-задачи, UI) пишут в один файл:
+    // без блокировки строки перемешиваются.
+    static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOG_LOCK.lock();
     let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

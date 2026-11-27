@@ -17,13 +17,14 @@ use crate::range::parse_range;
 const MAX_TOKENS: usize = 256;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const STREAM_CHUNK: usize = 256 * 1024;
-/// Число потоков-обработчиков: медиа-запросы короткие, и неограниченный
-/// спавн потока на каждое соединение (особенно при активном seeking)
-/// напрасно плодил бы потоки.
-const WORKER_THREADS: usize = 4;
-/// Таймаут чтения заголовков: защищает от зависших соединений, которые
-/// держали бы поток-обработчик бесконечно.
+/// Число потоков-обработчиков: WebKit при проигрывании видео держит
+/// несколько соединений и запрашивает диапазоны параллельно (до шести на
+/// хост), поэтому пул должен быть не меньше этого лимита.
+const WORKER_THREADS: usize = 8;
+/// Таймауты чтения и записи: зависший клиент не должен навсегда занимать
+/// поток-обработчик (медиа отдаётся синхронно).
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Локальный HTTP-сервер только для медиа: WebKit не умеет играть видео
 /// с кастомной схемы `fastview://`, а по HTTP работает Range и seeking.
@@ -150,6 +151,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     // Ограничиваем время ожидания: зависший клиент не должен блокировать
     // поток-обработчик навсегда.
     let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut reader = BufReader::new(stream.try_clone()?);
 
     let mut request_line = String::new();

@@ -91,14 +91,16 @@
     if (loadedUrl === url) {
       starting = false;
       element.muted = autoplayVideo;
-      if (autoplayVideo && element.paused) element.play().catch(() => {});
+      if (autoplayVideo && element.paused) {
+        const p = element.play();
+        if (p) p.catch(() => {});
+      }
       return;
     }
 
     // Новый файл: 1) полностью останавливаем и освобождаем старый
     // пайплайн, 2) ждём 300 мс, 3) загружаем и запускаем новый.
     let cancelled = false;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
     loadedUrl = url;
     starting = true;
     if (starterTimer) clearTimeout(starterTimer);
@@ -113,46 +115,71 @@
     element.removeAttribute("src");
     element.load(); // это полностью освобождает GStreamer-пайплайн
 
-    setTimeout(() => {
-      if (cancelled) return;
+    let attempts = 0;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
 
-      let attempts = 0;
-      const startPipeline = (source: string) => {
-        element.muted = autoplayVideo;
-        element.src = source;
-        element.load();
-        const tryPlay = () => {
-          if (cancelled) return;
-          element.muted = true;
-          element.play().catch(() => {});
-        };
-        element.addEventListener("canplay", tryPlay, { once: true });
+    // НЕ вызываем play() синхронно: ранний play() на неготовом пайплайне
+    // (особенно для webm-прокси по HTTP) «съедает» автоплей и оставляет
+    // видео на паузе. Ждём готовности и пробуем play() по нескольким
+    // событиям, а не единожды.
+    const tryPlay = () => {
+      if (cancelled || !autoplayVideo) return;
+      element.muted = true;
+      const p = element.play();
+      if (p) p.catch(() => {});
+    };
+
+    // Самопроизвольная пауза в начале (смена webm при автоплее) —
+    // подхватываем и пробуем снова, не пересоздавая источник.
+    const revive = () => {
+      if (cancelled || !autoplayVideo) return;
+      if (element.paused && element.currentTime < 0.05) {
+        void debugLog(`stalled pipeline, retry play url=${url}`);
         tryPlay();
+      }
+    };
 
-        // Редкий случай: пайплайн получил данные, но часы стоят на нуле.
-        // Перезагружаем источник с cache-busting, чтобы WebKit создал
-        // свежий пайплайн.
-        if (watchdog) clearTimeout(watchdog);
-        watchdog = setTimeout(() => {
-          watchdog = null;
-          if (cancelled || attempts >= 2) return;
-          if (element.currentTime < 0.05 && element.readyState < 3) {
-            attempts += 1;
-            void debugLog(`stalled pipeline, reload #${attempts} url=${url}`);
-            startPipeline(
-              `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`,
-            );
-          }
-        }, 2500);
-      };
+    const startPipeline = (source: string) => {
+      element.muted = autoplayVideo;
+      element.src = source;
+      element.load();
 
+      element.addEventListener("canplay", tryPlay);
+      element.addEventListener("loadeddata", tryPlay);
+      element.addEventListener("loadedmetadata", tryPlay);
+      element.addEventListener("pause", revive);
+
+      // Страховка: если ни одно событие готовности не пришло, а часы
+      // стоят — пробуем play() повторно, не перезагружая src (перезагрузка
+      // сбрасывает прогресс и снова провоцирует ту же гонку).
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        watchdog = null;
+        if (cancelled) return;
+        if (element.paused && element.currentTime < 0.05 && element.readyState < 3) {
+          attempts += 1;
+          if (attempts >= 3) return;
+          void debugLog(`stalled pipeline, retry #${attempts} url=${url}`);
+          tryPlay();
+        }
+      }, 2500);
+    };
+
+    const releaseTimer = setTimeout(() => {
+      if (cancelled) return;
       startPipeline(url);
     }, 300);
 
     return () => {
       cancelled = true;
+      clearTimeout(releaseTimer);
       if (watchdog) clearTimeout(watchdog);
       if (starterTimer) clearTimeout(starterTimer);
+      // Снимаем обработчики, чтобы не копились между сменами файлов.
+      element.removeEventListener("canplay", tryPlay);
+      element.removeEventListener("loadeddata", tryPlay);
+      element.removeEventListener("loadedmetadata", tryPlay);
+      element.removeEventListener("pause", revive);
     };
   });
 
@@ -208,7 +235,6 @@
           bind:this={mediaEl}
           controls
           preload="metadata"
-          autoplay={autoplayVideo}
           muted={autoplayVideo}
           playsinline
         ></video>
