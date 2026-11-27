@@ -43,6 +43,7 @@
   } from "$lib/list";
   import type {
     Entry,
+    ExtractProgress,
     ExtractResult,
     SelectModifiers,
     OpenRequest,
@@ -96,6 +97,7 @@
   let dialogValue = $state("");
   let dialogError = $state<string | null>(null);
   let dialogBusy = $state(false);
+  let extractProgress = $state<ExtractProgress | null>(null);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -129,6 +131,11 @@
   });
   const previewOpen = $derived(preview.status !== "closed");
   const menuEntry = $derived(menu ? filtered[menu.index] : undefined);
+  const extractPercent = $derived.by(() => {
+    const progress = extractProgress;
+    if (!progress || progress.total_bytes <= 0) return null;
+    return Math.min(100, Math.round((progress.done_bytes / progress.total_bytes) * 100));
+  });
   const sortOptions = $derived([
     { key: "name" as SortKey, label: $t("sortName") },
     { key: "size" as SortKey, label: $t("sortSize") },
@@ -657,6 +664,7 @@
     menu = null;
     dialogError = null;
     dialogBusy = false;
+    extractProgress = null;
     const stem = entry.name.replace(/\.[^.]+$/, "");
     dialogValue = lastExtractDir || `${parentDir(entry.path)}/${stem}`;
     dialog = { kind: "extract", entry, result: null };
@@ -706,6 +714,7 @@
     if (dialog?.kind !== "extract" || dialogBusy) return;
     dialogBusy = true;
     dialogError = null;
+    extractProgress = null;
     const entry = dialog.entry;
     const target = dialogValue.trim();
     try {
@@ -718,6 +727,7 @@
       dialogError = String(error);
     } finally {
       dialogBusy = false;
+      extractProgress = null;
     }
   }
 
@@ -1063,6 +1073,10 @@
       closePreview();
     });
 
+    const unlistenExtract = listen<ExtractProgress>("extract-progress", (event) => {
+      extractProgress = event.payload;
+    });
+
     const unlistenDir = listen("dir-changed", () => {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
@@ -1107,6 +1121,7 @@
       if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
       void unlistenOpen.then((off) => off());
       void unlistenClose.then((off) => off());
+      void unlistenExtract.then((off) => off());
       void unlistenDir.then((off) => off());
       void unlistenDrop.then((off) => off());
     };
@@ -1410,13 +1425,43 @@
           </div>
         {:else}
           <p class="meta">{dialog.entry.name}</p>
+          {#if dialogBusy}
+            <div class="progress">
+              <div
+                class="progress-fill"
+                class:indeterminate={extractPercent === null}
+                style={extractPercent === null ? "" : `width: ${extractPercent}%`}
+              ></div>
+            </div>
+            <p class="meta progress-label">
+              {#if !extractProgress}
+                {$t("extracting")}
+              {:else}
+                {#if extractPercent !== null}{extractPercent}% ·{" "}{/if}{$t(
+                  "filesProgress",
+                  {
+                    done: extractProgress.done_files,
+                    total: extractProgress.total_files,
+                  },
+                )}
+              {/if}
+            </p>
+          {/if}
           <label class="field"
             >{$t("extractTo")}
             <input bind:value={dialogValue} onkeydown={dialogKeydown} />
           </label>
           <div class="actions">
-            <button type="button" onclick={openExtractFolderDialog}>{$t("createFolder")}</button>
-            <button type="button" onclick={() => void browseForDir()}>{$t("browse")}</button>
+            <button
+              type="button"
+              disabled={dialogBusy}
+              onclick={openExtractFolderDialog}>{$t("createFolder")}</button
+            >
+            <button
+              type="button"
+              disabled={dialogBusy}
+              onclick={() => void browseForDir()}>{$t("browse")}</button
+            >
             <button
               type="button"
               class="primary"
@@ -1425,7 +1470,11 @@
             >
               {dialogBusy ? $t("extracting") : $t("extract")}
             </button>
-            <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
+            <button
+              type="button"
+              disabled={dialogBusy}
+              onclick={() => (dialog = null)}>{$t("cancel")}</button
+            >
           </div>
         {/if}
       {:else if dialog.kind === "extractFolder"}

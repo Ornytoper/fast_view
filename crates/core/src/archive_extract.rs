@@ -1,8 +1,11 @@
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read, Write},
     path::Path,
+    time::{Duration, Instant},
 };
+
+use serde::Serialize;
 
 use crate::{
     classify::extension,
@@ -10,20 +13,136 @@ use crate::{
     paths::safe_relative,
 };
 
+/// Состояние распаковки для индикатора прогресса в интерфейсе.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ExtractProgress {
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub done_files: usize,
+    pub total_files: usize,
+}
+
 /// Извлечение архивов, поддерживаемых нативно: RPA, ZIP, 7z.
 pub fn extract(path: &Path, dest: &Path) -> Result<usize, String> {
+    extract_with_progress(path, dest, |_| {})
+}
+
+/// То же, но с колбэком прогресса (не чаще ~10 раз в секунду).
+pub fn extract_with_progress(
+    path: &Path,
+    dest: &Path,
+    mut progress: impl FnMut(ExtractProgress),
+) -> Result<usize, String> {
     match extension(path).as_deref() {
-        Some("rpa") => crate::rpa::RpaArchive::open(path)?.extract(path, dest),
-        Some("zip") => extract_zip(path, dest),
-        Some("7z") => extract_7z(path, dest),
+        Some("rpa") => {
+            let archive = crate::rpa::RpaArchive::open(path)?;
+            archive.extract_with_progress(path, dest, &mut progress)
+        }
+        Some("zip") => extract_zip(path, dest, &mut progress),
+        Some("7z") => extract_7z(path, dest, &mut progress),
         other => Err(format!("распаковка {other:?} не поддерживается")),
     }
 }
 
-fn extract_zip(path: &Path, dest: &Path) -> Result<usize, String> {
+/// Считает прогресс и ограничивает частоту колбэков.
+pub(crate) struct Reporter<'a, F: FnMut(ExtractProgress)> {
+    total_bytes: u64,
+    total_files: usize,
+    done_bytes: u64,
+    done_files: usize,
+    last: Instant,
+    callback: &'a mut F,
+}
+
+impl<'a, F: FnMut(ExtractProgress)> Reporter<'a, F> {
+    pub(crate) fn new(total_bytes: u64, total_files: usize, callback: &'a mut F) -> Self {
+        let mut reporter = Self {
+            total_bytes,
+            total_files,
+            done_bytes: 0,
+            done_files: 0,
+            last: Instant::now() - Duration::from_secs(1),
+            callback,
+        };
+        reporter.emit();
+        reporter
+    }
+
+    fn emit(&mut self) {
+        (self.callback)(ExtractProgress {
+            done_bytes: self.done_bytes,
+            total_bytes: self.total_bytes,
+            done_files: self.done_files,
+            total_files: self.total_files,
+        });
+    }
+
+    pub(crate) fn add(&mut self, bytes: u64) {
+        self.done_bytes += bytes;
+        if self.last.elapsed() >= Duration::from_millis(100) {
+            self.last = Instant::now();
+            self.emit();
+        }
+    }
+
+    pub(crate) fn file_done(&mut self) {
+        self.done_files += 1;
+        if self.done_files >= self.total_files || self.last.elapsed() >= Duration::from_millis(100)
+        {
+            self.last = Instant::now();
+            self.emit();
+        }
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.last = Instant::now();
+        self.emit();
+    }
+}
+
+/// Копирует поток и сообщает о каждом прочитанном куске.
+pub(crate) fn copy_reported<R, W, F>(
+    reader: &mut R,
+    writer: &mut W,
+    reporter: &mut Reporter<F>,
+) -> io::Result<()>
+where
+    R: Read + ?Sized,
+    W: Write,
+    F: FnMut(ExtractProgress),
+{
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(());
+        }
+        writer.write_all(&buffer[..read])?;
+        reporter.add(read as u64);
+    }
+}
+
+fn extract_zip(
+    path: &Path,
+    dest: &Path,
+    progress: &mut impl FnMut(ExtractProgress),
+) -> Result<usize, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let file = File::open(path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+    let mut total_bytes = 0;
+    let mut total_files = 0;
+    for index in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(index)
+            && !entry.is_dir()
+        {
+            total_bytes += entry.size();
+            total_files += 1;
+        }
+    }
+
+    let mut reporter = Reporter::new(total_bytes, total_files, progress);
     let mut written = 0;
 
     for index in 0..archive.len() {
@@ -47,15 +166,36 @@ fn extract_zip(path: &Path, dest: &Path) -> Result<usize, String> {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut output = File::create(&target).map_err(|e| e.to_string())?;
-        io::copy(&mut entry, &mut output).map_err(|e| e.to_string())?;
+        copy_reported(&mut entry, &mut output, &mut reporter).map_err(|e| e.to_string())?;
+        reporter.file_done();
         written += 1;
     }
 
+    reporter.finish();
     Ok(written)
 }
 
-fn extract_7z(path: &Path, dest: &Path) -> Result<usize, String> {
+fn extract_7z(
+    path: &Path,
+    dest: &Path,
+    progress: &mut impl FnMut(ExtractProgress),
+) -> Result<usize, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
+
+    let meta = sevenz_rust::Archive::open(path).map_err(|e| e.to_string())?;
+    let total_files = meta
+        .files
+        .iter()
+        .filter(|entry| !entry.is_directory())
+        .count();
+    let total_bytes = meta
+        .files
+        .iter()
+        .filter(|entry| !entry.is_directory())
+        .map(|entry| entry.size())
+        .sum();
+
+    let mut reporter = Reporter::new(total_bytes, total_files, progress);
     let mut reader = sevenz_rust::SevenZReader::open(path, sevenz_rust::Password::empty())
         .map_err(|e| e.to_string())?;
     let mut written = 0;
@@ -76,12 +216,14 @@ fn extract_7z(path: &Path, dest: &Path) -> Result<usize, String> {
                 fs::create_dir_all(parent)?;
             }
             let mut output = File::create(&target)?;
-            io::copy(data, &mut output)?;
+            copy_reported(data, &mut output, &mut reporter)?;
+            reporter.file_done();
             written += 1;
             Ok(true)
         })
         .map_err(|e| e.to_string())?;
 
+    reporter.finish();
     Ok(written)
 }
 
@@ -153,6 +295,29 @@ mod tests {
         assert_eq!(count, 1);
         assert!(!tmp.path().join("evil.txt").exists());
         assert!(dest.join("ok.txt").exists());
+    }
+
+    #[test]
+    fn reports_progress_for_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        let big = vec![7u8; 300 * 1024];
+        build_zip(&archive, &[("dir/note.txt", b"hello"), ("big.bin", &big)]);
+
+        let dest = tmp.path().join("out");
+        let mut updates = Vec::new();
+        let count =
+            extract_with_progress(&archive, &dest, |progress| updates.push(progress)).unwrap();
+
+        assert_eq!(count, 2);
+        assert!(!updates.is_empty(), "прогресс должен сообщаться");
+        let first = updates.first().unwrap();
+        assert_eq!(first.done_bytes, 0);
+        assert_eq!(first.total_files, 2);
+        let last = updates.last().unwrap();
+        assert_eq!(last.done_files, 2);
+        assert_eq!(last.done_bytes, last.total_bytes);
+        assert!(last.total_bytes >= big.len() as u64);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 use fastview_core::classify::classify;
 use fastview_core::formats::{ArchiveData, TableData};
@@ -447,6 +447,7 @@ pub struct ExtractResult {
 /// Распаковка Ren'Py RPA рядом с архивом: <name>/ или <name> (1)/.
 #[tauri::command]
 pub async fn extract_archive(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
     dest: Option<String>,
@@ -493,7 +494,9 @@ pub async fn extract_archive(
     let source = canonical.clone();
     let target = dest.clone();
     let files = tauri::async_runtime::spawn_blocking(move || {
-        fastview_core::archive_extract::extract(&source, &target)
+        fastview_core::archive_extract::extract_with_progress(&source, &target, |progress| {
+            let _ = app.emit("extract-progress", progress);
+        })
     })
     .await
     .map_err(|e| e.to_string())??;

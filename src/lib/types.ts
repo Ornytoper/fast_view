@@ -150,3 +150,11 @@ export type SelectModifiers = {
   shift: boolean;
   ctrl: boolean;
 };
+
+/** Прогресс распаковки архива (событие extract-progress). */
+export type ExtractProgress = {
+  done_bytes: number;
+  total_bytes: number;
+  done_files: number;
+  total_files: number;
+};

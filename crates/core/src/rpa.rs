@@ -5,10 +5,10 @@ use std::{
     path::Path,
 };
 
+use crate::archive_extract::{ExtractProgress, Reporter, copy_reported};
 use flate2::read::ZlibDecoder;
 use serde_pickle::{HashableValue, Value};
 
-const COPY_BUFFER: usize = 128 * 1024;
 const MAX_NAME_CHARS: usize = 512;
 
 #[derive(Debug, Clone)]
@@ -115,8 +115,20 @@ impl RpaArchive {
 
     /// Распаковывает архив в `dest`. Возвращает число записанных файлов.
     pub fn extract(&self, archive: &Path, dest: &Path) -> Result<usize, String> {
+        self.extract_with_progress(archive, dest, |_| {})
+    }
+
+    /// То же, но с прогрессом: байты и число уже записанных файлов.
+    pub fn extract_with_progress(
+        &self,
+        archive: &Path,
+        dest: &Path,
+        mut progress: impl FnMut(ExtractProgress),
+    ) -> Result<usize, String> {
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let mut file = File::open(archive).map_err(|e| e.to_string())?;
+        let total_bytes = self.entries.values().map(|entry| entry.size).sum();
+        let mut reporter = Reporter::new(total_bytes, self.entries.len(), &mut progress);
         let mut written = 0;
 
         for (name, entry) in &self.entries {
@@ -129,28 +141,24 @@ impl RpaArchive {
             let mut output = File::create(&target).map_err(|e| e.to_string())?;
             for part in &entry.parts {
                 output.write_all(&part.prefix).map_err(|e| e.to_string())?;
+                reporter.add(part.prefix.len() as u64);
 
                 file.seek(SeekFrom::Start(part.offset))
                     .map_err(|e| e.to_string())?;
-                let mut remaining = part.length.saturating_sub(part.prefix.len() as u64);
-                let mut buffer = vec![0u8; COPY_BUFFER];
-
-                while remaining > 0 {
-                    let chunk = buffer.len().min(remaining as usize);
-                    let read = file.read(&mut buffer[..chunk]).map_err(|e| e.to_string())?;
-                    if read == 0 {
-                        return Err(format!("архив обрывается на файле {name}"));
-                    }
-                    output
-                        .write_all(&buffer[..read])
-                        .map_err(|e| e.to_string())?;
-                    remaining -= read as u64;
+                let remaining = part.length.saturating_sub(part.prefix.len() as u64);
+                let mut limited = (&mut file).take(remaining);
+                copy_reported(&mut limited, &mut output, &mut reporter)
+                    .map_err(|e| e.to_string())?;
+                if limited.limit() > 0 {
+                    return Err(format!("архив обрывается на файле {name}"));
                 }
             }
 
+            reporter.file_done();
             written += 1;
         }
 
+        reporter.finish();
         Ok(written)
     }
 }
@@ -265,8 +273,15 @@ mod tests {
         assert_eq!(entry.size, content.len() as u64 + 3);
 
         let dest = tmp.path().join("out");
-        let files = rpa.extract(&archive, &dest).unwrap();
+        let mut updates = Vec::new();
+        let files = rpa
+            .extract_with_progress(&archive, &dest, |progress| updates.push(progress))
+            .unwrap();
         assert_eq!(files, 1);
+        let last = updates.last().unwrap();
+        assert_eq!(last.done_files, 1);
+        assert_eq!(last.total_files, 1);
+        assert_eq!(last.done_bytes, last.total_bytes);
 
         let extracted = fs::read(dest.join("game/script.rpy")).unwrap();
         assert_eq!(extracted, b"PFXlabel start:\n    return\n");
