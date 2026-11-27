@@ -125,6 +125,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
         headers.push_str(&line);
     }
 
+    let target = target.split('?').next().unwrap_or("");
     let path = target
         .strip_prefix("/media/")
         .and_then(|token| tokens.lock().ok()?.map.get(token).cloned());
@@ -276,6 +277,19 @@ mod tests {
         let url = format!("http://127.0.0.1:{}/media/deadbeef", server.port);
         let (head, _) = request(&url, "");
         assert!(head.starts_with("HTTP/1.1 404"), "{head}");
+    }
+
+    #[test]
+    fn ignores_query_string_after_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("clip.mp4");
+        std::fs::write(&path, b"data").unwrap();
+
+        let server = MediaServer::start().unwrap();
+        let url = server.url_for(&path);
+        let (head, body) = request(&format!("{url}?r=1"), "");
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(body, b"data");
     }
 
     #[test]

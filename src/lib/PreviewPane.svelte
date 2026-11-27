@@ -5,6 +5,7 @@
 
   let {
     view,
+    visible,
     bodyEl = $bindable(null),
     onclose,
     onopen,
@@ -16,6 +17,7 @@
     onpreviewinteract,
   }: {
     view: PreviewState;
+    visible: boolean;
     bodyEl?: HTMLElement | null;
     onclose: () => void;
     onopen: (entry: Entry, remember: boolean) => void;
@@ -63,6 +65,7 @@
 
     let cancelled = false;
     let retries = 0;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
 
     const tryPlay = () => {
       if (cancelled) return;
@@ -73,22 +76,34 @@
     const scheduleRetry = () => {
       if (cancelled || retries >= 2) return;
       retries += 1;
-      setTimeout(() => {
+      // cache-busting: заставляет WebKit создать новый пайплайн вместо
+      // залипшего (load() того же URL не всегда помогает).
+      element.muted = true;
+      element.src = `${url}${url.includes("?") ? "&" : "?"}r=${retries}`;
+      element.load();
+      element.play().catch(() => {});
+    };
+
+    const armWatchdog = () => {
+      if (watchdog) clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        watchdog = null;
         if (cancelled) return;
-        // Пересоздание элемента в WebKit вешает пайплайн, поэтому
-        // перезагружаем переиспользуемый: load() + play().
-        element.load();
-        element.play().catch(() => {});
-      }, 250 * retries);
+        if (element.currentTime < 0.05 && element.readyState < 3) {
+          scheduleRetry();
+        }
+      }, 2500);
     };
 
     element.addEventListener("canplay", tryPlay);
     element.addEventListener("loadeddata", tryPlay);
     element.addEventListener("error", scheduleRetry);
     tryPlay();
+    armWatchdog();
 
     return () => {
       cancelled = true;
+      if (watchdog) clearTimeout(watchdog);
       element.removeEventListener("canplay", tryPlay);
       element.removeEventListener("loadeddata", tryPlay);
       element.removeEventListener("error", scheduleRetry);
@@ -114,6 +129,7 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
   class="preview"
+  class:hidden={!visible}
   aria-label={entry?.name ?? ""}
   onmouseenter={onpreviewenter}
   onmouseleave={onpreviewleave}

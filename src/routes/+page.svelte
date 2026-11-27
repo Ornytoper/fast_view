@@ -463,9 +463,9 @@
       hoverTimer = null;
       if (!hoverAutoplay) return;
 
-      // Превью, открытое вручную (Space/клик), наведением не перехватываем.
-      if (previewOpen && !hoverOwned) return;
-
+      // Наведение всегда показывает видео под курсором — даже если панель
+      // была открыта вручную. Так переключение мышью продолжает работать
+      // после стрелок и кликов.
       if (!previewOpen) hoverPinned = false;
       hoverOwned = true;
       void openPreviewFor(entry);
@@ -1105,20 +1105,19 @@
       />
     </aside>
 
-    {#if previewOpen}
-      <PreviewPane
-        view={preview}
-        bind:bodyEl={previewBody}
-        onclose={closePreview}
-        onopen={handleOpen}
-        onhex={handleHex}
-        onextract={openExtractDialog}
-        autoplayVideo={hoverAutoplay}
-        onpreviewenter={keepHoverPreview}
-        onpreviewleave={leaveHoverPane}
-        onpreviewinteract={pinHoverPreview}
-      />
-    {/if}
+    <PreviewPane
+      view={preview}
+      visible={previewOpen}
+      bind:bodyEl={previewBody}
+      onclose={closePreview}
+      onopen={handleOpen}
+      onhex={handleHex}
+      onextract={openExtractDialog}
+      autoplayVideo={hoverAutoplay}
+      onpreviewenter={keepHoverPreview}
+      onpreviewleave={leaveHoverPane}
+      onpreviewinteract={pinHoverPreview}
+    />
   </div>
 
   <StatusBar entry={current} count={filtered.length} />

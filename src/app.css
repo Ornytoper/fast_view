@@ -746,3 +746,7 @@ button {
   cursor: default;
 }
 
+
+.preview.hidden {
+  display: none;
+}
