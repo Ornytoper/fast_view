@@ -10,6 +10,7 @@
   import {
     bootstrap,
     createDir,
+    debugLog,
     createDirectory,
     extractArchive,
     getSettings,
@@ -754,6 +755,7 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    void debugLog(`key code=${event.code} target=${(event.target as HTMLElement)?.tagName} previewOpen=${previewOpen} hoverOwned=${hoverOwned}`);
     if (isInteractive(event.target)) return;
     if (hoverOwned) keepHoverPreview();
 

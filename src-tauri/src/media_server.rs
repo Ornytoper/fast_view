@@ -11,6 +11,7 @@ use std::{
 
 use fastview_core::classify::mime_for_path;
 
+use crate::debug_log;
 use crate::range::parse_range;
 
 const MAX_TOKENS: usize = 256;
@@ -109,6 +110,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
+    debug_log(&format!("media {method} {target}"));
 
     let mut headers = String::new();
     loop {

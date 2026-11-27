@@ -14,6 +14,30 @@ use state::AppState;
 use tauri::{Emitter, Manager};
 use watcher::DirWatcher;
 
+/// Отладочный лог, включается переменной окружения FASTVIEW_DEBUG_LOG.
+pub fn debug_log(line: &str) {
+    let Ok(path) = std::env::var("FASTVIEW_DEBUG_LOG") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    else {
+        return;
+    };
+    use std::io::Write;
+    let _ = writeln!(
+        file,
+        "{} {}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0),
+        line
+    );
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -54,6 +78,7 @@ pub fn run() {
             commands::preview,
             commands::prefetch,
             commands::hex_preview,
+            commands::debug_log,
             commands::open_external,
             commands::extract_archive,
             commands::create_dir,

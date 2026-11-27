@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { debugLog } from "./api";
   import { formatSize } from "./format";
   import { t } from "./i18n";
   import type { Entry, PreviewState } from "./types";
@@ -54,8 +55,16 @@
     const active = videoActive;
     if (!element || !url) return;
 
+    const showingOther =
+      view.status === "open" &&
+      !(view.payload.kind === "media" && view.payload.video);
+
+    // Во время загрузки следующего видео элемент не трогаем: пауза
+    // останавливает загрузку и может «заморозить» canplay.
     if (!active) {
-      element.pause();
+      if (view.status === "closed" || showingOther) {
+        element.pause();
+      }
       return;
     }
 
@@ -70,12 +79,17 @@
     const tryPlay = () => {
       if (cancelled) return;
       element.muted = true;
-      element.play().catch(scheduleRetry);
+      void debugLog(`play attempt ready=${element.readyState} url=${url}`);
+      element.play().catch((error) => {
+        void debugLog(`play rejected: ${error?.name ?? "?"} ${error?.message ?? ""}`);
+        scheduleRetry();
+      });
     };
 
     const scheduleRetry = () => {
       if (cancelled || retries >= 2) return;
       retries += 1;
+      void debugLog(`retry #${retries} url=${url}`);
       // cache-busting: заставляет WebKit создать новый пайплайн вместо
       // залипшего (load() того же URL не всегда помогает).
       element.muted = true;
@@ -98,6 +112,8 @@
     element.addEventListener("canplay", tryPlay);
     element.addEventListener("loadeddata", tryPlay);
     element.addEventListener("error", scheduleRetry);
+    // Даже если play() вернёт AbortError (прерывание load) — загрузка
+    // продолжится, а canplay/loadeddata снова вызовут play().
     tryPlay();
     armWatchdog();
 

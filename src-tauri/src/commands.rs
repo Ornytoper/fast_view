@@ -445,6 +445,11 @@ fn unique_dir(parent: &Path, stem: &str) -> PathBuf {
     candidate
 }
 
+#[tauri::command]
+pub fn debug_log(message: String) {
+    crate::debug_log(&format!("ui: {message}"));
+}
+
 fn allowed_path(state: &AppState, path: &Path) -> Result<PathBuf, String> {
     let canonical = path.canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
