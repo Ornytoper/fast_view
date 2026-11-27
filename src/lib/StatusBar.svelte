@@ -6,9 +6,11 @@
   let {
     entry,
     count,
+    selected = 0,
   }: {
     entry: Entry | undefined;
     count: number;
+    selected?: number;
   } = $props();
 
   const typeLabel = $derived(
@@ -29,5 +31,8 @@
     <span class="status-meta">{formatSize(entry.size)}</span>
   {/if}
   <span class="status-meta">{formatDate(entry?.modifiedMs ?? null, dateLocale($locale))}</span>
+  {#if selected > 1}
+    <span class="status-meta">{$t("selectedCount", { count: selected })}</span>
+  {/if}
   <span class="status-count">{count} {$t("items")}</span>
 </footer>

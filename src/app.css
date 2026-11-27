@@ -215,6 +215,11 @@ button {
   background: color-mix(in srgb, var(--accent) 25%, transparent);
 }
 
+.row.cursor {
+  outline: 1px solid color-mix(in srgb, var(--accent) 60%, transparent);
+  outline-offset: -1px;
+}
+
 .icon {
   color: var(--muted);
   text-align: center;

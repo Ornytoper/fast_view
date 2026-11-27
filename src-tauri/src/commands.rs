@@ -709,12 +709,33 @@ pub fn rename_path(
 }
 
 #[tauri::command]
-pub fn trash_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    let source = allowed_path(&state, Path::new(&path))?;
-    if state.is_root(&source) {
-        return Err("нельзя удалить открытую папку".into());
+pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    let mut errors = Vec::new();
+    for raw in paths {
+        let source = match allowed_path(&state, Path::new(&raw)) {
+            Ok(path) => path,
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
+        if state.is_root(&source) {
+            errors.push(format!(
+                "нельзя удалить открытую папку: {}",
+                source.display()
+            ));
+            continue;
+        }
+        if let Err(error) = trash::delete(&source) {
+            errors.push(format!("{}: {error}", source.display()));
+        }
     }
-    trash::delete(&source).map_err(|e| e.to_string())
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
 }
 
 #[tauri::command]

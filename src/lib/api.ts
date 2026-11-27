@@ -35,7 +35,7 @@ export const createDir = (parent: string, name: string) =>
   invoke<string>("create_dir", { parent, name });
 export const renamePath = (path: string, newName: string) =>
   invoke<string>("rename_path", { path, newName });
-export const trashPath = (path: string) =>
-  invoke<void>("trash_path", { path });
+export const trashPaths = (paths: string[]) =>
+  invoke<void>("trash_paths", { paths });
 export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
   invoke<string[]>("paste_paths", { paths, destDir, cut });

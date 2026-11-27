@@ -3,13 +3,14 @@
   import { formatSize } from "./format";
   import { t } from "./i18n";
   import { thumbUrl } from "./list";
-  import type { Entry } from "./types";
+  import type { Entry, SelectModifiers } from "./types";
 
   const OVERSCAN = 8;
 
   let {
     entries,
     selected,
+    marked,
     iconSize = 20,
     onselect,
     onactivate,
@@ -20,8 +21,9 @@
   }: {
     entries: Entry[];
     selected: number;
+    marked: Set<string>;
     iconSize?: number;
-    onselect: (index: number) => void;
+    onselect: (index: number, modifiers: SelectModifiers) => void;
     onactivate: (entry: Entry) => void;
     onmenu: (index: number, event: MouseEvent) => void;
     onhover: (entry: Entry, event: MouseEvent) => void;
@@ -139,19 +141,24 @@
       {@const index = range.start + offset}
       <div
         class="row"
-        class:selected={index === selected}
+        class:selected={marked.has(entry.path)}
+        class:cursor={index === selected}
         style={`top: ${index * rowHeight}px; height: ${rowHeight}px; grid-template-columns: ${iconSize}px 1fr auto;`}
         role="option"
-        aria-selected={index === selected}
+        aria-selected={marked.has(entry.path)}
         tabindex="-1"
         title={entry.path}
-        onclick={() => onselect(index)}
+        onclick={(event) =>
+          onselect(index, {
+            shift: event.shiftKey,
+            ctrl: event.ctrlKey || event.metaKey,
+          })}
         ondblclick={() => onactivate(entry)}
         oncontextmenu={(event) => onmenu(index, event)}
         onmouseenter={(event) => onhover(entry, event)}
         onmouseleave={() => onhoverend(entry)}
         onkeydown={(event) => {
-          if (event.key === "Enter") onselect(index);
+          if (event.key === "Enter") onselect(index, { shift: false, ctrl: false });
         }}
       >
         {#if entry.isDir}

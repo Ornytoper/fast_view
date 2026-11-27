@@ -144,3 +144,9 @@ export type PreviewState =
   | { status: "open"; entry: Entry; payload: PreviewPayload }
   | { status: "confirm"; entry: Entry; payload: UnsupportedPreview }
   | { status: "error"; entry: Entry; message: string };
+
+/** Модификаторы клика по строке списка. */
+export type SelectModifiers = {
+  shift: boolean;
+  ctrl: boolean;
+};

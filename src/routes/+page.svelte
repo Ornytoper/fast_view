@@ -23,7 +23,7 @@
     renamePath,
     resolvePath,
     setSettings,
-    trashPath,
+    trashPaths,
     videoPoster,
   } from "$lib/api";
   import { parentDir } from "$lib/format";
@@ -44,6 +44,7 @@
   import type {
     Entry,
     ExtractResult,
+    SelectModifiers,
     OpenRequest,
     PreviewState,
     Settings,
@@ -52,6 +53,8 @@
   let dir = $state("");
   let entries = $state<Entry[]>([]);
   let selected = $state(0);
+  let marked = $state<Set<string>>(new Set());
+  let anchor = $state(0);
   let preview = $state<PreviewState>({ status: "closed" });
   let poster = $state<string | null>(null);
   let posterPath: string | null = null;
@@ -87,7 +90,7 @@
     | { kind: "extractFolder"; entry: Entry; parent: string }
     | { kind: "rename"; entry: Entry }
     | { kind: "newFolder" }
-    | { kind: "delete"; entry: Entry };
+    | { kind: "delete"; entries: Entry[] };
 
   let dialog = $state<Dialog | null>(null);
   let dialogValue = $state("");
@@ -116,6 +119,14 @@
 
   const filtered = $derived(visible(entries));
   const current = $derived(filtered[selected]);
+  const selectionCount = $derived(
+    filtered.reduce((count, entry) => count + (marked.has(entry.path) ? 1 : 0), 0),
+  );
+  const selectedEntries = $derived.by(() => {
+    const picked = filtered.filter((entry) => marked.has(entry.path));
+    if (picked.length) return picked;
+    return current ? [current] : [];
+  });
   const previewOpen = $derived(preview.status !== "closed");
   const menuEntry = $derived(menu ? filtered[menu.index] : undefined);
   const sortOptions = $derived([
@@ -184,7 +195,7 @@
       const index = selectPath
         ? view.findIndex((entry) => entry.path === selectPath)
         : -1;
-      selected = index >= 0 ? index : 0;
+      resetSelection(index >= 0 ? index : 0);
       const target = view[selected];
       if (openAfter && target && (!selectPath || index >= 0)) {
         void openPreviewFor(target);
@@ -207,8 +218,9 @@
       const index = keepPath
         ? view.findIndex((entry) => entry.path === keepPath)
         : -1;
-      selected =
-        index >= 0 ? index : Math.min(selected, Math.max(0, view.length - 1));
+      keepSelection(
+        index >= 0 ? index : Math.min(selected, Math.max(0, view.length - 1)),
+      );
       if (openPath && !list.some((entry) => entry.path === openPath)) {
         closePreview();
       }
@@ -332,10 +344,80 @@
     }, 180);
   }
 
+  /** Курсор на одной строке, групповой выбор сброшен. */
+  function resetSelection(index: number) {
+    const clamped = Math.max(0, Math.min(index, filtered.length - 1));
+    selected = clamped;
+    anchor = clamped;
+    const entry = filtered[clamped];
+    marked = entry ? new Set([entry.path]) : new Set();
+  }
+
+  /** Сохраняет групповой выбор после перечитывания папки. */
+  function keepSelection(index: number) {
+    const clamped = Math.max(0, Math.min(index, filtered.length - 1));
+    selected = clamped;
+    const valid = new Set(
+      filtered
+        .filter((entry) => marked.has(entry.path))
+        .map((entry) => entry.path),
+    );
+    if (!valid.size) {
+      const entry = filtered[clamped];
+      if (entry) valid.add(entry.path);
+      anchor = clamped;
+    }
+    marked = valid;
+  }
+
+  function selectAll() {
+    marked = new Set(filtered.map((entry) => entry.path));
+  }
+
+  /** Клик по строке: Shift — диапазон, Ctrl — добавить/убрать строку. */
+  function selectRow(index: number, modifiers: SelectModifiers) {
+    if (index < 0 || index >= filtered.length) return;
+    dropHoverPreview();
+    const entry = filtered[index];
+
+    if (modifiers.shift) {
+      const from = Math.min(anchor, index);
+      const to = Math.max(anchor, index);
+      const range = filtered.slice(from, to + 1).map((item) => item.path);
+      marked = modifiers.ctrl ? new Set([...marked, ...range]) : new Set(range);
+      selected = index;
+    } else if (modifiers.ctrl) {
+      const next = new Set(marked);
+      if (next.has(entry.path)) next.delete(entry.path);
+      else next.add(entry.path);
+      // Полностью пустой выбор оставлять нельзя — строка под курсором
+      // должна оставаться активной.
+      if (!next.size) next.add(entry.path);
+      selected = index;
+      anchor = index;
+      marked = next;
+    } else {
+      resetSelection(index);
+    }
+
+    if (previewOpen) void openPreviewFor(entry);
+  }
+
+  /** Shift+стрелки: диапазон от якоря до нового курсора. */
+  function extendSelection(index: number) {
+    if (index < 0 || index >= filtered.length) return;
+    dropHoverPreview();
+    const from = Math.min(anchor, index);
+    const to = Math.max(anchor, index);
+    marked = new Set(filtered.slice(from, to + 1).map((entry) => entry.path));
+    selected = index;
+    if (previewOpen) void openPreviewFor(filtered[index]);
+  }
+
   function select(index: number, autoPreview = false) {
     if (index < 0 || index >= filtered.length) return;
     dropHoverPreview();
-    selected = index;
+    resetSelection(index);
     const entry = filtered[index];
     if (previewOpen) {
       void openPreviewFor(entry);
@@ -420,7 +502,7 @@
 
   function updateQuery(value: string) {
     query = value;
-    selected = 0;
+    resetSelection(0);
     if (!previewOpen) return;
     const first = filtered[0];
     if (first) void openPreviewFor(first);
@@ -434,7 +516,7 @@
       sortKey = key;
       sortDesc = false;
     }
-    selected = 0;
+    resetSelection(0);
     persistSettings();
     if (previewOpen) {
       const first = filtered[0];
@@ -455,7 +537,7 @@
 
   function toggleHidden() {
     showHidden = !showHidden;
-    selected = 0;
+    resetSelection(0);
     persistSettings();
     if (previewOpen) {
       const first = filtered[0];
@@ -552,6 +634,11 @@
   function openMenu(index: number, event: MouseEvent) {
     event.preventDefault();
     dropHoverPreview();
+    const entry = filtered[index];
+    if (entry && !marked.has(entry.path)) {
+      anchor = index;
+      marked = new Set([entry.path]);
+    }
     selected = index;
     menu = {
       index,
@@ -680,10 +767,11 @@
     }
   }
 
-  function openDeleteDialog(entry: Entry) {
+  function openDeleteDialog(entries: Entry[]) {
+    if (!entries.length) return;
     menu = null;
     dialogError = null;
-    dialog = { kind: "delete", entry };
+    dialog = { kind: "delete", entries };
   }
 
   async function runDelete() {
@@ -691,21 +779,28 @@
     dialogBusy = true;
     dialogError = null;
     try {
-      await trashPath(dialog.entry.path);
+      await trashPaths(dialog.entries.map((entry) => entry.path));
       dialog = null;
       showNotice($t("deleted"));
       await refresh();
     } catch (error) {
       dialogError = String(error);
+      // Часть файлов могла уже уйти в корзину — список должен быть честным.
+      await refresh();
     } finally {
       dialogBusy = false;
     }
   }
 
   function copySelection(cut: boolean) {
-    if (!current) return;
-    clipboard = { paths: [current.path], cut };
-    showNotice($t(cut ? "cutDone" : "copied", { name: current.name }));
+    const entries = selectedEntries;
+    if (!entries.length) return;
+    clipboard = { paths: entries.map((entry) => entry.path), cut };
+    showNotice(
+      entries.length === 1
+        ? $t(cut ? "cutDone" : "copied", { name: entries[0].name })
+        : $t(cut ? "cutMany" : "copiedMany", { count: entries.length }),
+    );
   }
 
   async function pasteClipboard() {
@@ -806,9 +901,15 @@
       return;
     }
 
-    if (event.code === "Delete" && current) {
+    if (event.code === "Delete" && selectedEntries.length) {
       event.preventDefault();
-      openDeleteDialog(current);
+      openDeleteDialog(selectedEntries);
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.code === "KeyA") {
+      event.preventDefault();
+      selectAll();
       return;
     }
 
@@ -884,7 +985,10 @@
         togglePreview();
         break;
       case "Escape":
-        if (previewOpen) {
+        if (selectionCount > 1) {
+          event.preventDefault();
+          resetSelection(selected);
+        } else if (previewOpen) {
           event.preventDefault();
           closePreview();
         }
@@ -892,20 +996,24 @@
       case "ArrowDown":
       case "ArrowRight":
         event.preventDefault();
-        select(selected + 1, true);
+        if (event.shiftKey) extendSelection(selected + 1);
+        else select(selected + 1, true);
         break;
       case "ArrowUp":
       case "ArrowLeft":
         event.preventDefault();
-        select(selected - 1, true);
+        if (event.shiftKey) extendSelection(selected - 1);
+        else select(selected - 1, true);
         break;
       case "Home":
         event.preventDefault();
-        select(0, true);
+        if (event.shiftKey) extendSelection(0);
+        else select(0, true);
         break;
       case "End":
         event.preventDefault();
-        select(filtered.length - 1, true);
+        if (event.shiftKey) extendSelection(filtered.length - 1);
+        else select(filtered.length - 1, true);
         break;
       case "PageDown":
         if (previewOpen) {
@@ -1128,8 +1236,9 @@
       <FileList
         entries={filtered}
         {selected}
+        {marked}
         {iconSize}
-        onselect={select}
+        onselect={selectRow}
         onactivate={activate}
         onmenu={openMenu}
         onhover={onRowHover}
@@ -1154,7 +1263,7 @@
     />
   </div>
 
-  <StatusBar entry={current} count={filtered.length} />
+  <StatusBar entry={current} count={filtered.length} selected={selectionCount} />
 
   {#if notice}
     <div class="notice">{notice}</div>
@@ -1174,7 +1283,7 @@
     }}
   ></button>
   <div class="context-menu" role="menu" style={`left: ${menu.x}px; top: ${menu.y}px`}>
-    {#if menuEntry.isDir}
+    {#if menuEntry.isDir && selectionCount <= 1}
       <button
         type="button"
         role="menuitem"
@@ -1185,7 +1294,7 @@
         }}>{$t("open")}</button
       >
     {/if}
-    {#if menuEntry.ext === "rpa"}
+    {#if menuEntry.ext === "rpa" && selectionCount <= 1}
       <button
         type="button"
         role="menuitem"
@@ -1196,7 +1305,7 @@
         }}>{$t("extract")}</button
       >
     {/if}
-    {#if !menuEntry.isDir}
+    {#if !menuEntry.isDir && selectionCount <= 1}
       <button
         type="button"
         role="menuitem"
@@ -1208,22 +1317,24 @@
       >
     {/if}
     <div class="menu-sep"></div>
-    <button
-      type="button"
-      role="menuitem"
-      onclick={() => {
-        const entry = menuEntry;
-        menu = null;
-        if (entry) openRenameDialog(entry);
-      }}>{$t("rename")} <kbd>F2</kbd></button
-    >
+    {#if selectionCount <= 1}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={() => {
+          const entry = menuEntry;
+          menu = null;
+          if (entry) openRenameDialog(entry);
+        }}>{$t("rename")} <kbd>F2</kbd></button
+      >
+    {/if}
     <button
       type="button"
       role="menuitem"
       onclick={() => {
         menu = null;
         copySelection(false);
-      }}>{$t("copy")} <kbd>Ctrl+C</kbd></button
+      }}>{$t("copy")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+C</kbd></button
     >
     <button
       type="button"
@@ -1231,7 +1342,7 @@
       onclick={() => {
         menu = null;
         copySelection(true);
-      }}>{$t("cut")} <kbd>Ctrl+X</kbd></button
+      }}>{$t("cut")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+X</kbd></button
     >
     {#if clipboard}
       <button
@@ -1247,10 +1358,10 @@
       type="button"
       role="menuitem"
       onclick={() => {
-        const entry = menuEntry;
+        const entries = selectedEntries;
         menu = null;
-        if (entry) openDeleteDialog(entry);
-      }}>{$t("delete")} <kbd>Del</kbd></button
+        openDeleteDialog(entries);
+      }}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Del</kbd></button
     >
     <div class="menu-sep"></div>
     <button
@@ -1359,8 +1470,13 @@
           <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
         </div>
       {:else if dialog.kind === "delete"}
-        <h3>{$t("deleteTitle", { name: dialog.entry.name })}</h3>
-        <p>{$t("deleteHint")}</p>
+        {#if dialog.entries.length > 1}
+          <h3>{$t("deleteTitleMany")}</h3>
+          <p>{$t("deleteCount", { count: dialog.entries.length })} · {$t("deleteHint")}</p>
+        {:else}
+          <h3>{$t("deleteTitle", { name: dialog.entries[0]?.name ?? "" })}</h3>
+          <p>{$t("deleteHint")}</p>
+        {/if}
         <div class="actions">
           <button
             type="button"

@@ -98,7 +98,7 @@ pub fn run() {
             commands::create_dir,
             commands::create_directory,
             commands::rename_path,
-            commands::trash_path,
+            commands::trash_paths,
             commands::paste_paths,
             commands::get_settings,
             commands::set_settings,
