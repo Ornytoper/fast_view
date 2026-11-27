@@ -33,6 +33,7 @@
   let remember = $state(false);
   let mediaEl = $state<HTMLVideoElement | null>(null);
   let mediaSrc = $state<string | null>(null);
+  let loadedUrl: string | null = null;
 
   const mediaPayload = $derived(
     view.status === "open" && view.payload.kind === "media" ? view.payload : null,
@@ -57,79 +58,55 @@
     const element = mediaEl;
     const url = mediaSrc;
     const active = videoActive;
-    if (!element || !url) return;
+    if (!element) return;
 
-    // Во время загрузки следующего видео элемент не трогаем: пауза
-    // останавливает загрузку и может «заморозить» canplay.
+    const showingOther =
+      view.status === "open" &&
+      !(view.payload.kind === "media" && view.payload.video);
+
     if (!active) {
       if (view.status === "closed" || showingOther) {
         element.pause();
-        void debugLog(`media paused (not active)`);
       }
       return;
     }
 
-    // muted обязан быть выставлен ДО play(), иначе WebKit блокирует автоплей.
-    element.muted = autoplayVideo;
-    if (!autoplayVideo) return;
+    if (!url) return;
 
+    // Тот же файл — просто продолжаем играть.
+    if (loadedUrl === url) {
+      element.muted = autoplayVideo;
+      if (autoplayVideo && element.paused) element.play().catch(() => {});
+      return;
+    }
+
+    // Новый файл: 1) полностью останавливаем и освобождаем старый
+    // пайплайн, 2) ждём 100 мс, 3) загружаем и запускаем новый.
     let cancelled = false;
-    let retries = 0;
-    let watchdog: ReturnType<typeof setTimeout> | null = null;
+    loadedUrl = url;
 
-    const tryPlay = () => {
+    element.muted = true;
+    element.pause();
+    element.removeAttribute("src");
+    element.load(); // это полностью освобождает GStreamer-пайплайн
+
+    setTimeout(() => {
       if (cancelled) return;
-      element.muted = true;
-      void debugLog(`play attempt ready=${element.readyState} url=${url}`);
-      element.play().catch((error) => {
-        void debugLog(`play rejected: ${error?.name ?? "?"} ${error?.message ?? ""}`);
-        scheduleRetry();
-      });
-    };
-
-    const scheduleRetry = () => {
-      if (cancelled || retries >= 2) return;
-      retries += 1;
-      void debugLog(`retry #${retries} url=${url}`);
-      // cache-busting: заставляет WebKit создать новый пайплайн вместо
-      // залипшего (load() того же URL не всегда помогает).
-      element.muted = true;
-      element.src = `${url}${url.includes("?") ? "&" : "?"}r=${retries}`;
+      element.muted = autoplayVideo;
+      element.src = url;
       element.load();
-      element.play().catch(() => {});
-    };
+      const tryPlay = () => {
+        element.play().catch(() => {
+          if (!cancelled) {
+            setTimeout(() => { if (!cancelled) element.play().catch(() => {}); }, 200);
+          }
+        });
+      };
+      element.addEventListener("canplay", tryPlay, { once: true });
+      tryPlay();
+    }, 100);
 
-    const armWatchdog = () => {
-      if (watchdog) clearTimeout(watchdog);
-      watchdog = setTimeout(() => {
-        watchdog = null;
-        if (cancelled) return;
-        if (element.currentTime < 0.05 && element.readyState < 3) {
-          scheduleRetry();
-        }
-      }, 2500);
-    };
-
-    const onPauseEvent = () => void debugLog(`video paused by user/engine`);
-    element.addEventListener("pause", onPauseEvent);
-    element.addEventListener("canplaythrough", tryPlay);
-    element.addEventListener("error", scheduleRetry);
-    armWatchdog();
-    const sample = () => {
-      void debugLog(`video time=${element.currentTime.toFixed(2)} paused=${element.paused} ready=${element.readyState} ended=${element.ended}`);
-    };
-    const sampleTimer = setTimeout(sample, 1500);
-    const sampleTimer2 = setTimeout(sample, 3000);
-
-    return () => {
-      cancelled = true;
-      if (watchdog) clearTimeout(watchdog);
-      clearTimeout(sampleTimer);
-      clearTimeout(sampleTimer2);
-      element.removeEventListener("canplaythrough", tryPlay);
-      element.removeEventListener("error", scheduleRetry);
-      element.removeEventListener("pause", onPauseEvent);
-    };
+    return () => { cancelled = true; };
   });
 
   $effect(() => {
@@ -170,7 +147,6 @@
       <video
         class="media-video"
         bind:this={mediaEl}
-        src={mediaSrc ?? undefined}
         controls
         preload="metadata"
         autoplay={autoplayVideo}
