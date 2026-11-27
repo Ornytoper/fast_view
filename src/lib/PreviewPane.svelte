@@ -38,6 +38,10 @@
     view.status === "open" && view.payload.kind === "media" ? view.payload : null,
   );
   const videoActive = $derived(mediaPayload?.video === true);
+  const showingOther = $derived(
+    view.status === "open" &&
+    !(view.payload.kind === "media" && view.payload.video)
+  );
 
   $effect(() => {
     const payload = mediaPayload;
@@ -54,10 +58,6 @@
     const url = mediaSrc;
     const active = videoActive;
     if (!element || !url) return;
-
-    const showingOther =
-      view.status === "open" &&
-      !(view.payload.kind === "media" && view.payload.video);
 
     // Во время загрузки следующего видео элемент не трогаем: пауза
     // останавливает загрузку и может «заморозить» canplay.
@@ -110,13 +110,10 @@
       }, 2500);
     };
 
-    element.addEventListener("pause", () => void debugLog(`video paused by user/engine`));
-    element.addEventListener("canplay", tryPlay);
-    element.addEventListener("loadeddata", tryPlay);
+    const onPauseEvent = () => void debugLog(`video paused by user/engine`);
+    element.addEventListener("pause", onPauseEvent);
+    element.addEventListener("canplaythrough", tryPlay);
     element.addEventListener("error", scheduleRetry);
-    // Даже если play() вернёт AbortError (прерывание load) — загрузка
-    // продолжится, а canplay/loadeddata снова вызовут play().
-    tryPlay();
     armWatchdog();
     const sample = () => {
       void debugLog(`video time=${element.currentTime.toFixed(2)} paused=${element.paused} ready=${element.readyState} ended=${element.ended}`);
@@ -129,9 +126,9 @@
       if (watchdog) clearTimeout(watchdog);
       clearTimeout(sampleTimer);
       clearTimeout(sampleTimer2);
-      element.removeEventListener("canplay", tryPlay);
-      element.removeEventListener("loadeddata", tryPlay);
+      element.removeEventListener("canplaythrough", tryPlay);
       element.removeEventListener("error", scheduleRetry);
+      element.removeEventListener("pause", onPauseEvent);
     };
   });
 
@@ -168,7 +165,7 @@
   </header>
 
   <div class="body" bind:this={bodyEl}>
-    <div class="media-holder" class:hidden={!videoActive}>
+    <div class="media-holder" class:hidden={showingOther}>
       <!-- svelte-ignore a11y_media_has_caption -->
       <video
         class="media-video"

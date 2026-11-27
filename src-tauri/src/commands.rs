@@ -328,12 +328,21 @@ fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> Previ
             mime,
             size,
         },
-        RenderedPreview::Media { mime, size, video } => PreviewPayload::Media {
-            url: state.media_url(path).unwrap_or_else(|| file_url(path)),
-            mime,
-            size,
-            video,
-        },
+        RenderedPreview::Media { mime, size, video } => {
+            let base = state.media_url(path).unwrap_or_else(|| file_url(path));
+            // cache-busting: уникальный URL принудительно создаёт
+            // новый GStreamer-пайплайн в WebKit
+            let nonce = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            PreviewPayload::Media {
+                url: format!("{base}?cb={nonce}"),
+                mime,
+                size,
+                video,
+            }
+        }
         RenderedPreview::Pdf {
             pages,
             page_count,
