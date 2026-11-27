@@ -82,6 +82,7 @@ pub async fn list_dir(
     }
 
     state.allow(&canonical);
+    state.set_current(&canonical);
 
     let listed = canonical.clone();
     let entries = tauri::async_runtime::spawn_blocking(move || core_list_dir(&listed))
@@ -719,7 +720,7 @@ pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(),
                 continue;
             }
         };
-        if state.is_root(&source) {
+        if state.is_protected(&source) {
             errors.push(format!(
                 "нельзя удалить открытую папку: {}",
                 source.display()

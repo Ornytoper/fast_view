@@ -17,6 +17,7 @@ pub const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
 pub struct AppState {
     roots: Mutex<Vec<PathBuf>>,
+    current: Mutex<Option<PathBuf>>,
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
@@ -41,6 +42,7 @@ impl Default for AppState {
 
         Self {
             roots: Mutex::new(vec![cache_dir.clone()]),
+            current: Mutex::new(None),
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
@@ -71,8 +73,19 @@ impl AppState {
             .any(|root| path.starts_with(root))
     }
 
-    pub fn is_root(&self, path: &Path) -> bool {
-        self.roots.lock().unwrap().iter().any(|root| root == path)
+    /// Запоминает папку, которую сейчас показывает приложение.
+    pub fn set_current(&self, path: &Path) {
+        *self.current.lock().unwrap() = Some(path.to_path_buf());
+    }
+
+    /// Нельзя удалить открытую папку и её предков: это сломало бы текущее
+    /// состояние. Просто посещённые ранее папки (`roots`) не защищаются.
+    pub fn is_protected(&self, path: &Path) -> bool {
+        self.current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| current.starts_with(path))
     }
 
     pub fn cached(&self, key: &CacheKey) -> Option<RenderedPreview> {
@@ -173,6 +186,27 @@ mod tests {
         let state = AppState::default();
         assert!(!state.should_close_instead(Path::new("/tmp/a.png"), false));
         assert!(!state.should_close_instead(Path::new("/tmp/b.png"), true));
+    }
+
+    #[test]
+    fn only_the_current_directory_is_protected() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = state.allow(tmp.path());
+        let child = root.join("child");
+        let sibling = root.join("other");
+        std::fs::create_dir(&child).unwrap();
+
+        state.set_current(&child);
+        assert!(state.is_protected(&child), "открытая папка защищена");
+        assert!(state.is_protected(&root), "предок открытой папки тоже");
+        assert!(!state.is_protected(&sibling), "соседняя папка удаляемая");
+
+        state.set_current(&root);
+        assert!(
+            !state.is_protected(&child),
+            "посещённая папка больше не защищена"
+        );
     }
 
     #[test]
