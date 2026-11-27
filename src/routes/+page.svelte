@@ -100,10 +100,6 @@
   let menu = $state<{ index: number; x: number; y: number } | null>(null);
   let notice = $state<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverOwned = $state(false);
-  let hoverPinned = $state(false);
-  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
-  let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null;
 
   let dialog = $state<Dialog | null>(null);
   let dialogValue = $state("");
@@ -244,7 +240,7 @@
     const id = ++dirRequestId;
     const fromDir = dir;
     listError = null;
-    dropHoverPreview();
+    cancelHoverPreload();
     if (previewOpen) closePreview();
     try {
       const list = await listDir(path);
@@ -403,8 +399,6 @@
   }
 
   function closePreview() {
-    hoverOwned = false;
-    hoverPinned = false;
     previewRequestId++;
     posterRequest++;
     poster = null;
@@ -469,7 +463,7 @@
   /** Клик по строке: Shift — диапазон, Ctrl — добавить/убрать строку. */
   function selectRow(index: number, modifiers: SelectModifiers) {
     if (index < 0 || index >= filtered.length) return;
-    dropHoverPreview();
+    cancelHoverPreload();
     const entry = filtered[index];
 
     if (modifiers.shift) {
@@ -492,13 +486,20 @@
       resetSelection(index);
     }
 
-    if (previewOpen) void openPreviewFor(entry);
+    const plain = !modifiers.shift && !modifiers.ctrl;
+    if (preview.status !== "closed") {
+      // Повторный клик по уже показанному файлу не перезапускает видео.
+      if (preview.entry.path !== entry.path) void openPreviewFor(entry);
+    } else if (plain && isVideo(entry)) {
+      // Клик по видео — запуск без наведения (как Space).
+      void openPreviewFor(entry);
+    }
   }
 
   /** Shift+стрелки: диапазон от якоря до нового курсора. */
   function extendSelection(index: number) {
     if (index < 0 || index >= filtered.length) return;
-    dropHoverPreview();
+    cancelHoverPreload();
     const from = Math.min(anchor, index);
     const to = Math.max(anchor, index);
     marked = new Set(filtered.slice(from, to + 1).map((entry) => entry.path));
@@ -506,15 +507,14 @@
     if (previewOpen) void openPreviewFor(filtered[index]);
   }
 
-  function select(index: number, autoPreview = false) {
+  function select(index: number) {
     if (index < 0 || index >= filtered.length) return;
-    dropHoverPreview();
+    cancelHoverPreload();
     resetSelection(index);
     const entry = filtered[index];
-    if (previewOpen) {
-      void openPreviewFor(entry);
-    } else if (autoPreview && hoverAutoplay && isVideo(entry)) {
-      // Стрелки при включённом автоплее открывают и запускают видео.
+    // Стрелки переключают превью только при открытой панели. Видео
+    // запускается, если «Автоплей» включён (по умолчанию да).
+    if (previewOpen && (!isVideo(entry) || hoverAutoplay)) {
       void openPreviewFor(entry);
     }
   }
@@ -655,85 +655,26 @@
     persistSettings();
   }
 
-  function dropHoverPreview() {
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
-    hoverOwned = false;
-    hoverPinned = false;
-  }
-
-  function onRowHover(entry: Entry, _event: MouseEvent) {
-    if (isImage(entry)) {
-      if (preloadTimer) clearTimeout(preloadTimer);
-      preloadTimer = setTimeout(() => {
-        preloadTimer = null;
-        preloadImage(entry.path);
-      }, 120);
-    }
-
-    if (!hoverAutoplay || !isVideo(entry)) return;
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
-    if (hoverTimer) clearTimeout(hoverTimer);
-
-    hoverTimer = setTimeout(() => {
-      hoverTimer = null;
-      if (!hoverAutoplay) return;
-
-      // Наведение всегда показывает видео под курсором — даже если панель
-      // была открыта вручную. Так переключение мышью продолжает работать
-      // после стрелок и кликов.
-      if (!previewOpen) hoverPinned = false;
-      hoverOwned = true;
-      void openPreviewFor(entry);
-    }, 200);
-  }
-
-  function onRowHoverEnd(_entry: Entry) {
+  /** Наведение только прогревает картинку: видео запускается по Space,
+   *  клику или стрелкам при открытой панели. */
+  function cancelHoverPreload() {
     if (preloadTimer) {
       clearTimeout(preloadTimer);
       preloadTimer = null;
     }
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
-    if (!hoverOwned || hoverPinned) return;
-    if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
-
-    hoverCloseTimer = setTimeout(() => {
-      hoverCloseTimer = null;
-      if (!hoverOwned || hoverPinned) return;
-      hoverOwned = false;
-      closePreview();
-    }, 250);
   }
 
-  function keepHoverPreview() {
-    if (hoverCloseTimer) {
-      clearTimeout(hoverCloseTimer);
-      hoverCloseTimer = null;
-    }
+  function onRowHover(entry: Entry, _event: MouseEvent) {
+    if (!isImage(entry)) return;
+    if (preloadTimer) clearTimeout(preloadTimer);
+    preloadTimer = setTimeout(() => {
+      preloadTimer = null;
+      preloadImage(entry.path);
+    }, 120);
   }
 
-  function leaveHoverPane() {
-    if (!hoverOwned || hoverPinned) return;
-    dropHoverPreview();
-    closePreview();
-  }
-
-  function pinHoverPreview() {
-    // Клик внутри панели закрепляет её: уход курсора не закроет,
-    // но наведение на другое видео по-прежнему переключает превью.
-    if (hoverOwned) hoverPinned = true;
+  function onRowHoverEnd(_entry: Entry) {
+    cancelHoverPreload();
   }
 
   function showNotice(message: string) {
@@ -748,7 +689,7 @@
   function openMenu(index: number, event: MouseEvent) {
     event.preventDefault();
     (event.currentTarget as HTMLElement | null)?.blur();
-    dropHoverPreview();
+    cancelHoverPreload();
     const entry = filtered[index];
     if (entry && !marked.has(entry.path)) {
       anchor = index;
@@ -984,10 +925,7 @@
   }
 
   function toggleHoverAutoplay() {
-    const closeHover = hoverAutoplay && hoverOwned;
     hoverAutoplay = !hoverAutoplay;
-    dropHoverPreview();
-    if (closeHover) closePreview();
     persistSettings();
   }
 
@@ -1024,7 +962,6 @@
 
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
-    if (hoverOwned) keepHoverPreview();
 
     if (dialog || menu) {
       if (event.code === "Escape") {
@@ -1137,23 +1074,23 @@
       case "ArrowRight":
         event.preventDefault();
         if (event.shiftKey) extendSelection(selected + 1);
-        else select(selected + 1, true);
+        else select(selected + 1);
         break;
       case "ArrowUp":
       case "ArrowLeft":
         event.preventDefault();
         if (event.shiftKey) extendSelection(selected - 1);
-        else select(selected - 1, true);
+        else select(selected - 1);
         break;
       case "Home":
         event.preventDefault();
         if (event.shiftKey) extendSelection(0);
-        else select(0, true);
+        else select(0);
         break;
       case "End":
         event.preventDefault();
         if (event.shiftKey) extendSelection(filtered.length - 1);
-        else select(filtered.length - 1, true);
+        else select(filtered.length - 1);
         break;
       case "PageDown":
         if (previewOpen) {
@@ -1241,8 +1178,6 @@
       if (prefetchTimer) clearTimeout(prefetchTimer);
       if (saveTimer) clearTimeout(saveTimer);
       if (noticeTimer) clearTimeout(noticeTimer);
-      if (hoverTimer) clearTimeout(hoverTimer);
-      if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
       if (preloadTimer) clearTimeout(preloadTimer);
       if (searchTimer) clearTimeout(searchTimer);
       void unlistenOpen.then((off) => off());
@@ -1390,7 +1325,7 @@
         onmenu={openMenu}
         onhover={onRowHover}
         onhoverend={onRowHoverEnd}
-        onlistscroll={dropHoverPreview}
+        onlistscroll={cancelHoverPreload}
       />
     </aside>
 
@@ -1404,9 +1339,6 @@
       onextract={openExtractDialog}
       autoplayVideo={hoverAutoplay}
       poster={poster}
-      onpreviewenter={keepHoverPreview}
-      onpreviewleave={leaveHoverPane}
-      onpreviewinteract={pinHoverPreview}
     />
   </div>
 

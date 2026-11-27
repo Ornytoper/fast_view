@@ -14,9 +14,6 @@
     onextract,
     autoplayVideo,
     poster = null,
-    onpreviewenter,
-    onpreviewleave,
-    onpreviewinteract,
   }: {
     view: PreviewState;
     visible: boolean;
@@ -27,9 +24,6 @@
     onextract: (entry: Entry) => void;
     autoplayVideo: boolean;
     poster?: string | null;
-    onpreviewenter: () => void;
-    onpreviewleave: () => void;
-    onpreviewinteract: () => void;
   } = $props();
 
   let remember = $state(false);
@@ -189,9 +183,15 @@
     if (!element) return;
     const onPlaying = () => {
       starting = false;
+      void debugLog(`video playing t=${element.currentTime.toFixed(2)} ready=${element.readyState}`);
     };
+    const onPause = () => void debugLog(`video pause t=${element.currentTime.toFixed(2)} ended=${element.ended}`);
     element.addEventListener("playing", onPlaying);
-    return () => element.removeEventListener("playing", onPlaying);
+    element.addEventListener("pause", onPause);
+    return () => {
+      element.removeEventListener("playing", onPlaying);
+      element.removeEventListener("pause", onPause);
+    };
   });
 
   $effect(() => {
@@ -215,9 +215,6 @@
   class="preview"
   class:hidden={!visible}
   aria-label={entry?.name ?? ""}
-  onmouseenter={onpreviewenter}
-  onmouseleave={onpreviewleave}
-  onmousedown={onpreviewinteract}
 >
   <header>
     <span class="name">{entry?.name ?? "—"}</span>

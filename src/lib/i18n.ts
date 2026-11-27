@@ -53,7 +53,7 @@ const ru: Dictionary = {
   deleted: "Перемещено в корзину",
   refresh: "Обновить",
   autoplay: "Автоплей",
-  autoplayHint: "Открывать и проигрывать видео при наведении",
+  autoplayHint: "Запускать видео при переключении стрелками",
   hidden: "Скрытые",
   language: "Язык",
   sortName: "Имя",
