@@ -1359,8 +1359,8 @@
           <button type="button" onclick={() => (dialog = null)}>{$t("cancel")}</button>
         </div>
       {:else if dialog.kind === "delete"}
-        <h3>{$t("deleteTitle")}</h3>
-        <p>{dialog.entry.name} — {$t("toTrash")}</p>
+        <h3>{$t("deleteTitle", { name: dialog.entry.name })}</h3>
+        <p>{$t("deleteHint")}</p>
         <div class="actions">
           <button
             type="button"
