@@ -104,7 +104,7 @@
       };
       element.addEventListener("canplay", tryPlay, { once: true });
       tryPlay();
-    }, 100);
+    }, 300);
 
     return () => { cancelled = true; };
   });
