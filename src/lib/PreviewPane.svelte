@@ -57,6 +57,8 @@
   });
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
+  const LOOP_MAX_SECONDS = 15;
+
   const fontUrl = $derived(
     view.status === "open" && view.payload.kind === "font" ? view.payload.url : null,
   );
@@ -111,13 +113,42 @@
 
     let attempts = 0;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
+    /// Зацикленный клип может «зависнуть» на границе: playing, но время
+    /// не растёт. Перезагружаем источник — loop сохраняется.
+    let lastTime = -1;
+    let frozenChecks = 0;
+    const progressTimer = setInterval(() => {
+      if (cancelled) return;
+      const time = element.currentTime;
+      if (!element.paused && !element.ended) {
+        frozenChecks = Math.abs(time - lastTime) < 0.01 ? frozenChecks + 1 : 0;
+        if (frozenChecks >= 2 && attempts < 3) {
+          attempts += 1;
+          void debugLog(`loop stalled, reload #${attempts} url=${url}`);
+          element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
+          element.load();
+          lastTime = -1;
+          frozenChecks = 0;
+          return;
+        }
+      } else {
+        frozenChecks = 0;
+      }
+      lastTime = time;
+    }, 400);
 
     // НЕ вызываем play() синхронно: ранний play() на неготовом пайплайне
     // (особенно для webm-прокси по HTTP) «съедает» автоплей и оставляет
     // видео на паузе. Ждём готовности и пробуем play() по нескольким
     // событиям, а не единожды.
     const tryPlay = () => {
-      if (cancelled || !autoplayVideo) return;
+      if (cancelled) return;
+      // Короткие арт-лупы (в играх это доли секунды) доигрывают до конца
+      // и встают на паузу — для превью их зацикливаем.
+      if (Number.isFinite(element.duration) && element.duration > 0) {
+        element.loop = element.duration < LOOP_MAX_SECONDS;
+      }
+      if (!autoplayVideo) return;
       element.muted = true;
       const p = element.play();
       if (p) p.catch(() => {});
@@ -166,6 +197,7 @@
 
     return () => {
       cancelled = true;
+      clearInterval(progressTimer);
       clearTimeout(releaseTimer);
       if (watchdog) clearTimeout(watchdog);
       if (starterTimer) clearTimeout(starterTimer);
@@ -186,6 +218,7 @@
       void debugLog(`video playing t=${element.currentTime.toFixed(2)} ready=${element.readyState}`);
     };
     const onPause = () => void debugLog(`video pause t=${element.currentTime.toFixed(2)} ended=${element.ended}`);
+
     element.addEventListener("playing", onPlaying);
     element.addEventListener("pause", onPause);
     return () => {
