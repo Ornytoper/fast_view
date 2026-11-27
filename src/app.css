@@ -637,6 +637,21 @@ button {
   }
 }
 
+.decode-wait {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  padding: 48px 0;
+  color: var(--muted);
+  opacity: 0;
+  animation: media-loading-in 0.2s ease 0.15s forwards;
+}
+
+.decode-wait p {
+  margin: 0;
+}
+
 .progress {
   height: 6px;
   margin: 12px 0 6px;

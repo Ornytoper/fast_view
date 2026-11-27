@@ -49,6 +49,13 @@
     !(view.payload.kind === "media" && view.payload.video)
   );
   const preparing = $derived(view.status === "loading" || starting);
+  /// AVIF/TIFF WebKit не умеет — их сначала перекодирует ffmpeg.
+  const slowImage = $derived.by(() => {
+    if (view.status !== "loading" || view.entry.isDir) return null;
+    const ext = view.entry.ext;
+    if (ext !== "avif" && ext !== "tif" && ext !== "tiff") return null;
+    return { ext: ext.toUpperCase(), name: view.entry.name };
+  });
 
   $effect(() => {
     const payload = mediaPayload;
@@ -219,7 +226,13 @@
       </div>
     </div>
 
-    {#if view.status === "loading" && !poster}
+    {#if slowImage}
+      <div class="decode-wait">
+        <span class="spinner" aria-hidden="true"></span>
+        <p>{$t("decoding")}</p>
+        <p class="meta">{slowImage.ext} · {slowImage.name}</p>
+      </div>
+    {:else if view.status === "loading" && !poster}
       <p class="muted">{$t("loading")}</p>
     {:else if view.status === "error"}
       <p class="error">{view.message}</p>
