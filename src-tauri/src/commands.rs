@@ -165,7 +165,6 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
 
     let meta = std::fs::metadata(&canonical).map_err(|e| e.to_string())?;
     let key = cache_key(&canonical, &meta);
-
     let cancel = state.begin_preview();
     if let Some(hit) = state.cached(&key) {
         let payload = to_payload(hit, &canonical, &state);

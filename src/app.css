@@ -196,6 +196,7 @@ button {
   align-items: center;
   padding: 0 8px;
   border-radius: 6px;
+  outline: none;
   cursor: default;
   user-select: none;
 }

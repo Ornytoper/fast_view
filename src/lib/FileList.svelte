@@ -37,6 +37,23 @@
   let viewport = $state<HTMLDivElement | null>(null);
   let scrollTop = $state(0);
   let viewportHeight = $state(0);
+  /// Пока идёт прокрутка, новые миниатюры не грузим: в папке с тысячами
+  /// 1080p-картинок каждый экран — это десятки полных декодов.
+  let scrolling = $state(false);
+  let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+  /// Уже показанные миниатюры не прячем при начале прокрутки.
+  const shownThumbs = new Set<string>();
+
+  function onScroll(event: Event) {
+    scrollTop = (event.currentTarget as HTMLElement).scrollTop;
+    onlistscroll();
+    if (!scrolling) scrolling = true;
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      scrolling = false;
+    }, 150);
+  }
 
   const range = $derived.by(() => {
     const first = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
@@ -131,10 +148,7 @@
   role="listbox"
   tabindex="-1"
   bind:this={viewport}
-  onscroll={(event) => {
-    scrollTop = (event.currentTarget as HTMLElement).scrollTop;
-    onlistscroll();
-  }}
+  onscroll={onScroll}
 >
   <div class="list-inner" style={`height: ${entries.length * rowHeight}px`}>
     {#each visible as entry, offset (entry.path)}
@@ -148,11 +162,15 @@
         aria-selected={marked.has(entry.path)}
         tabindex="-1"
         title={entry.path}
-        onclick={(event) =>
+        onclick={(event) => {
+          // Строка не должна удерживать DOM-фокус: иначе WebKit рисует
+          // вокруг неё кольцо, и кажется, что выбраны две строки.
+          (event.currentTarget as HTMLElement).blur();
           onselect(index, {
             shift: event.shiftKey,
             ctrl: event.ctrlKey || event.metaKey,
-          })}
+          });
+        }}
         ondblclick={() => onactivate(entry)}
         oncontextmenu={(event) => onmenu(index, event)}
         onmouseenter={(event) => onhover(entry, event)}
@@ -175,13 +193,14 @@
           >
             <FolderIcon nested={entry.hasSubdirs} />
           </button>
-        {:else if thumbUrl(entry, iconSize * 2)}
+        {:else if thumbUrl(entry, iconSize * 2) && (!scrolling || shownThumbs.has(entry.path))}
           <img
             class="thumb"
             src={thumbUrl(entry, iconSize * 2)}
             alt=""
             style={`width: ${iconSize}px; height: ${iconSize}px`}
             draggable="false"
+            onload={() => shownThumbs.add(entry.path)}
             onerror={(event) => {
               (event.currentTarget as HTMLImageElement).style.visibility = "hidden";
             }}

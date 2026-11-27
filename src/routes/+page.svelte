@@ -506,6 +506,19 @@
 
   async function handleOpenRequest(request: OpenRequest) {
     const targetDir = request.isDir ? request.path : parentDir(request.path);
+
+    // Папка уже открыта: не перечитываем её. В каталоге с 12k файлов
+    // полный list_dir стоит ~0.7 с, а Space из Nautilus жмут часто.
+    if (targetDir === dir) {
+      if (request.isDir) return;
+      const index = filtered.findIndex((entry) => entry.path === request.path);
+      if (index >= 0) {
+        resetSelection(index);
+        if (request.openPreview) void openPreviewFor(filtered[index]);
+        return;
+      }
+    }
+
     await loadDir(
       targetDir,
       request.isDir ? undefined : request.path,
@@ -646,6 +659,7 @@
 
   function openMenu(index: number, event: MouseEvent) {
     event.preventDefault();
+    (event.currentTarget as HTMLElement | null)?.blur();
     dropHoverPreview();
     const entry = filtered[index];
     if (entry && !marked.has(entry.path)) {

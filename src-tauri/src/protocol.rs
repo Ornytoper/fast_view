@@ -1,4 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, OnceLock},
+    time::{Instant, UNIX_EPOCH},
+};
 
 use tauri::http::{Response, StatusCode, header};
 use tauri::{AppHandle, Manager};
@@ -11,6 +16,155 @@ use crate::state::AppState;
 const MAX_INLINE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_THUMB_PIXELS: u64 = 24_000_000;
 const MAX_THUMB_SIDE: u32 = 512;
+/// В памяти держим последние миниатюры: перерисовка списка не должна
+/// заново декодировать 1080p-картинки.
+const THUMB_CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// Одновременных декодов немного: иначе прокрутка большой папки занимает
+/// все ядра и превью открывается с задержкой.
+const THUMB_PARALLEL: usize = 3;
+
+/// Ограничитель одновременных декодов миниатюр.
+struct Slots {
+    free: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl Slots {
+    fn acquire(&self) -> SlotGuard<'_> {
+        let mut free = self.free.lock().unwrap();
+        while *free == 0 {
+            free = self.ready.wait(free).unwrap();
+        }
+        *free -= 1;
+        SlotGuard { slots: self }
+    }
+}
+
+struct SlotGuard<'a> {
+    slots: &'a Slots,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        *self.slots.free.lock().unwrap() += 1;
+        self.slots.ready.notify_one();
+    }
+}
+
+fn slots() -> &'static Slots {
+    static SLOTS: OnceLock<Slots> = OnceLock::new();
+    SLOTS.get_or_init(|| Slots {
+        free: Mutex::new(THUMB_PARALLEL),
+        ready: Condvar::new(),
+    })
+}
+
+struct ThumbCache {
+    limit: usize,
+    entries: HashMap<String, (Arc<Vec<u8>>, Instant)>,
+    bytes: usize,
+}
+
+impl Default for ThumbCache {
+    fn default() -> Self {
+        Self::new(THUMB_CACHE_BYTES)
+    }
+}
+
+impl ThumbCache {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            entries: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let (data, used) = self.entries.get_mut(key)?;
+        *used = Instant::now();
+        Some(Arc::clone(data))
+    }
+
+    fn insert(&mut self, key: String, data: Vec<u8>) {
+        self.bytes += data.len();
+        self.entries.insert(key, (Arc::new(data), Instant::now()));
+
+        while self.bytes > self.limit {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            if let Some((data, _)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(data.len());
+            }
+        }
+    }
+}
+
+fn thumb_cache() -> &'static Mutex<ThumbCache> {
+    static CACHE: OnceLock<Mutex<ThumbCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(ThumbCache::default()))
+}
+
+fn thumb_key(canonical: &Path, meta: &std::fs::Metadata, size: u32) -> String {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!("{}|{}|{}|{size}", canonical.display(), meta.len(), modified)
+}
+
+fn disk_key(key: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    format!("{:016x}.png", hasher.finish())
+}
+
+/// Миниатюра с кэшем в памяти и на диске. Декодирование — самая дорогая
+/// часть, поэтому повторные запросы (прокрутка туда-обратно, новая сессия)
+/// уже не декодируют файл.
+fn thumbnail_cached(
+    app: &AppHandle,
+    canonical: &Path,
+    meta: &std::fs::Metadata,
+    size: u32,
+) -> Option<Vec<u8>> {
+    let key = thumb_key(canonical, meta, size);
+
+    if let Some(hit) = thumb_cache().lock().unwrap().get(&key) {
+        return Some((*hit).clone());
+    }
+
+    let directory = app.state::<AppState>().cache_dir().join("thumbs");
+    let file = directory.join(disk_key(&key));
+    if let Ok(data) = std::fs::read(&file)
+        && !data.is_empty()
+    {
+        thumb_cache().lock().unwrap().insert(key, data.clone());
+        return Some(data);
+    }
+
+    let _slot = slots().acquire();
+    // Пока ждали слот, миниатюру мог сделать соседний запрос.
+    if let Some(hit) = thumb_cache().lock().unwrap().get(&key) {
+        return Some((*hit).clone());
+    }
+
+    let data = thumbnail(canonical, size)?;
+    if std::fs::create_dir_all(&directory).is_ok() {
+        let _ = std::fs::write(&file, &data);
+    }
+    thumb_cache().lock().unwrap().insert(key, data.clone());
+    Some(data)
+}
 
 pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Response<Vec<u8>> {
     let params: Vec<(String, String)> = request
@@ -54,7 +208,8 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
     }
 
     if let Some(size) = thumb {
-        return match thumbnail(&canonical, size) {
+        let data = thumbnail_cached(app, &canonical, &meta, size);
+        return match data {
             Some(data) => Response::builder()
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/png")
@@ -150,7 +305,23 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::thumbnail;
+    use super::{ThumbCache, thumbnail};
+
+    #[test]
+    fn thumb_cache_hits_and_evicts_least_recently_used() {
+        let mut cache = ThumbCache::new(100);
+
+        cache.insert("a".into(), vec![0u8; 60]);
+        cache.insert("b".into(), vec![0u8; 40]);
+        assert!(cache.get("b").is_some());
+        assert!(cache.get("a").is_some());
+
+        // a использовали последним, значит вытесняться должен b.
+        cache.insert("c".into(), vec![0u8; 10]);
+        assert!(cache.get("a").is_some());
+        assert!(cache.get("b").is_none(), "самый старый вытеснен");
+        assert!(cache.get("c").is_some());
+    }
 
     #[test]
     fn makes_small_png_thumbnail() {
