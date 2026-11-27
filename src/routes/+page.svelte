@@ -36,6 +36,7 @@
   import {
     ICON_SIZES,
     filterEntries,
+    isImage,
     isVideo,
     nearestIconSize,
     sortEntries,
@@ -78,6 +79,22 @@
   let lastExtractDir = $state("");
   let hoverAutoplay = $state(true);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
+
+  /// Предзагрузка картинки: к моменту Space/стрелки WebKit уже держит её
+  /// в кэше, поэтому панель не ждёт декодирования.
+  const preloadedImages = new Set<string>();
+  const preloadQueue: HTMLImageElement[] = [];
+  let preloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function preloadImage(path: string) {
+    if (preloadedImages.has(path)) return;
+    preloadedImages.add(path);
+    const image = new Image();
+    image.src = `fastview://localhost/?p=${encodeURIComponent(path)}`;
+    preloadQueue.push(image);
+    while (preloadQueue.length > 6) preloadQueue.shift();
+    if (preloadedImages.size > 2000) preloadedImages.clear();
+  }
   let menu = $state<{ index: number; x: number; y: number } | null>(null);
   let notice = $state<string | null>(null);
   let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -373,7 +390,9 @@
       const neighbours: string[] = [];
       for (const offset of [-1, 1]) {
         const entry = filtered[selected + offset];
-        if (entry && !entry.isDir) neighbours.push(entry.path);
+        if (!entry || entry.isDir) continue;
+        neighbours.push(entry.path);
+        if (isImage(entry)) preloadImage(entry.path);
       }
       if (neighbours.length) {
         void prefetch(neighbours).catch(() => {});
@@ -617,6 +636,14 @@
   }
 
   function onRowHover(entry: Entry, _event: MouseEvent) {
+    if (isImage(entry)) {
+      if (preloadTimer) clearTimeout(preloadTimer);
+      preloadTimer = setTimeout(() => {
+        preloadTimer = null;
+        preloadImage(entry.path);
+      }, 120);
+    }
+
     if (!hoverAutoplay || !isVideo(entry)) return;
     if (hoverCloseTimer) {
       clearTimeout(hoverCloseTimer);
@@ -638,6 +665,10 @@
   }
 
   function onRowHoverEnd(_entry: Entry) {
+    if (preloadTimer) {
+      clearTimeout(preloadTimer);
+      preloadTimer = null;
+    }
     if (hoverTimer) {
       clearTimeout(hoverTimer);
       hoverTimer = null;
@@ -1157,6 +1188,7 @@
       if (noticeTimer) clearTimeout(noticeTimer);
       if (hoverTimer) clearTimeout(hoverTimer);
       if (hoverCloseTimer) clearTimeout(hoverCloseTimer);
+      if (preloadTimer) clearTimeout(preloadTimer);
       void unlistenOpen.then((off) => off());
       void unlistenClose.then((off) => off());
       void unlistenExtract.then((off) => off());

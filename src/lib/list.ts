@@ -60,6 +60,24 @@ export function isVideo(entry: Entry): boolean {
   return !entry.isDir && !!entry.ext && VIDEO_EXTS.has(entry.ext);
 }
 
+const IMAGE_EXTS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "webp",
+  "bmp",
+  "avif",
+  "tif",
+  "tiff",
+  "ico",
+  "svg",
+]);
+
+export function isImage(entry: Entry): boolean {
+  return !entry.isDir && !!entry.ext && IMAGE_EXTS.has(entry.ext);
+}
+
 const THUMB_EXTS = new Set([
   "png",
   "jpg",
