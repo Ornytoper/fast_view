@@ -182,6 +182,7 @@
     historyMode: HistoryMode = "push",
   ) {
     const id = ++dirRequestId;
+    const fromDir = dir;
     listError = null;
     dropHoverPreview();
     if (previewOpen) closePreview();
@@ -192,8 +193,13 @@
       dir = path;
       if (historyMode === "push") pushHistory(path);
       const view = visible(list);
-      const index = selectPath
-        ? view.findIndex((entry) => entry.path === selectPath)
+      // Возврат в родительскую папку (Backspace, ↑, хлебные крошки, история):
+      // курсор встаёт на папку, из которой только что вышли.
+      const anchorPath =
+        selectPath ??
+        (fromDir && parentDir(fromDir) === path ? fromDir : undefined);
+      const index = anchorPath
+        ? view.findIndex((entry) => entry.path === anchorPath)
         : -1;
       resetSelection(index >= 0 ? index : 0);
       const target = view[selected];
