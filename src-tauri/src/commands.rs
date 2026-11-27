@@ -1,6 +1,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::atomic::Ordering,
+    sync::{Arc, atomic::AtomicBool},
     time::UNIX_EPOCH,
 };
 
@@ -20,6 +21,7 @@ use crate::office::Office;
 use crate::pdf::PdfPages;
 use crate::settings::Settings;
 use crate::state::AppState;
+use crate::video_proxy;
 use crate::watcher::DirWatcher;
 
 #[derive(Debug, Serialize)]
@@ -165,17 +167,19 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
 
     let cancel = state.begin_preview();
     if let Some(hit) = state.cached(&key) {
-        return Ok(to_payload(hit, &canonical, &state));
+        let payload = to_payload(hit, &canonical, &state);
+        return finish_video(payload, &canonical, &state, cancel).await;
     }
 
     let render_path = canonical.clone();
     let cache_dir = state.cache_dir().to_path_buf();
     let office_lock = state.office_lock();
+    let render_cancel = cancel.clone();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
         let office = Office::new(cache_dir.clone(), office_lock);
         let pages = PdfPages::new(cache_dir);
         let ctx = RenderContext {
-            cancel: Some(cancel),
+            cancel: Some(render_cancel),
             office: Some(&office),
             pdf: Some(&pages),
             ..Default::default()
@@ -186,7 +190,62 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
     .map_err(|e| e.to_string())??;
 
     state.store(key, rendered.clone());
-    Ok(to_payload(rendered, &canonical, &state))
+    let payload = to_payload(rendered, &canonical, &state);
+    finish_video(payload, &canonical, &state, cancel).await
+}
+
+/// Для видео подменяет источник на H.264-прокси. Прокси создаётся в фоне
+/// (несколько секунд на клип); если пользователь уже перешёл к другому
+/// файлу, работа отменяется и вызов возвращает "cancelled".
+async fn finish_video(
+    payload: PreviewPayload,
+    source: &Path,
+    state: &AppState,
+    cancel: Arc<AtomicBool>,
+) -> Result<PreviewPayload, String> {
+    let (mime, size) = match payload {
+        PreviewPayload::Media {
+            mime,
+            size,
+            video: true,
+            ..
+        } => (mime, size),
+        other => return Ok(other),
+    };
+
+    let source_path = source.to_path_buf();
+    let cache_dir = state.cache_dir().to_path_buf();
+    let proxy = tauri::async_runtime::spawn_blocking(move || {
+        video_proxy::ensure_proxy(&source_path, &cache_dir, &cancel)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let target = match proxy {
+        Err(error) if error == "cancelled" => return Err(error),
+        Err(error) => {
+            crate::debug_log(&format!("proxy failed, playing source: {error}"));
+            source.to_path_buf()
+        }
+        Ok(Some(path)) => path,
+        Ok(None) => source.to_path_buf(),
+    };
+
+    Ok(PreviewPayload::Media {
+        url: media_url_with_nonce(state, &target),
+        mime,
+        size,
+        video: true,
+    })
+}
+
+fn media_url_with_nonce(state: &AppState, path: &Path) -> String {
+    let base = state.media_url(path).unwrap_or_else(|| file_url(path));
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{base}?cb={nonce}")
 }
 
 /// Готовит превью соседних файлов в фоне; не блокирует UI.

@@ -8,6 +8,7 @@ mod protocol;
 mod range;
 mod settings;
 mod state;
+mod video_proxy;
 mod watcher;
 
 use state::AppState;

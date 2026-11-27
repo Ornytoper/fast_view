@@ -81,8 +81,9 @@
     }
 
     // Новый файл: 1) полностью останавливаем и освобождаем старый
-    // пайплайн, 2) ждём 100 мс, 3) загружаем и запускаем новый.
+    // пайплайн, 2) ждём 300 мс, 3) загружаем и запускаем новый.
     let cancelled = false;
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
     loadedUrl = url;
 
     element.muted = true;
@@ -92,21 +93,44 @@
 
     setTimeout(() => {
       if (cancelled) return;
-      element.muted = autoplayVideo;
-      element.src = url;
-      element.load();
-      const tryPlay = () => {
-        element.play().catch(() => {
-          if (!cancelled) {
-            setTimeout(() => { if (!cancelled) element.play().catch(() => {}); }, 200);
+
+      let attempts = 0;
+      const startPipeline = (source: string) => {
+        element.muted = autoplayVideo;
+        element.src = source;
+        element.load();
+        const tryPlay = () => {
+          if (cancelled) return;
+          element.muted = true;
+          element.play().catch(() => {});
+        };
+        element.addEventListener("canplay", tryPlay, { once: true });
+        tryPlay();
+
+        // Редкий случай: пайплайн получил данные, но часы стоят на нуле.
+        // Перезагружаем источник с cache-busting, чтобы WebKit создал
+        // свежий пайплайн.
+        if (watchdog) clearTimeout(watchdog);
+        watchdog = setTimeout(() => {
+          watchdog = null;
+          if (cancelled || attempts >= 2) return;
+          if (element.currentTime < 0.05 && element.readyState < 3) {
+            attempts += 1;
+            void debugLog(`stalled pipeline, reload #${attempts} url=${url}`);
+            startPipeline(
+              `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`,
+            );
           }
-        });
+        }, 2500);
       };
-      element.addEventListener("canplay", tryPlay, { once: true });
-      tryPlay();
+
+      startPipeline(url);
     }, 300);
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      if (watchdog) clearTimeout(watchdog);
+    };
   });
 
   $effect(() => {
