@@ -218,14 +218,38 @@
     }
   }
 
+  /** Совпадают ли два листинга: без изменений не трогаем список. */
+  function sameListing(a: Entry[], b: Entry[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const left = a[i];
+      const right = b[i];
+      if (
+        left.path !== right.path ||
+        left.size !== right.size ||
+        left.modifiedMs !== right.modifiedMs ||
+        left.isDir !== right.isDir ||
+        left.hasSubdirs !== right.hasSubdirs
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /** Перечитывает папку после изменений на диске, сохраняя выбор. */
   async function refresh() {
-    const keepPath = current?.path ?? null;
+    const fallbackPath = current?.path ?? null;
     const openPath = preview.status === "closed" ? null : preview.entry.path;
     const id = ++dirRequestId;
     try {
       const list = await listDir(dir);
       if (id !== dirRequestId) return;
+      if (sameListing(entries, list)) return;
+
+      // Курсор мог уехать стрелками, пока читали папку: сохраняем
+      // актуальную строку, а не ту, что была в начале обновления.
+      const keepPath = current?.path ?? fallbackPath;
       entries = list;
       const view = visible(list);
       const index = keepPath
