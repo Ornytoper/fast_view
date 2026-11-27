@@ -1003,126 +1003,125 @@
 
 <div class="shell">
   <div class="app" class:with-preview={previewOpen}>
-    <aside class="list-pane">
-      <header class="list-header">
-        <div class="nav-row">
-          <div class="nav-buttons">
-            <button
-              class="nav-btn"
-              type="button"
-              disabled={historyIndex <= 0}
-              title={$t("back")}
-              onclick={(event) => {
-                (event.currentTarget as HTMLElement).blur();
-                goBack();
-              }}>←</button
-            >
-            <button
-              class="nav-btn"
-              type="button"
-              disabled={historyIndex >= history.length - 1}
-              title={$t("forward")}
-              onclick={(event) => {
-                (event.currentTarget as HTMLElement).blur();
-                goForward();
-              }}>→</button
-            >
-          </div>
-          <Breadcrumbs {dir} onnavigate={navigate} />
+    <header class="list-header">
+      <div class="nav-row">
+        <div class="nav-buttons">
           <button
-            class="up"
+            class="nav-btn"
             type="button"
-            title={$t("up")}
+            disabled={historyIndex <= 0}
+            title={$t("back")}
             onclick={(event) => {
               (event.currentTarget as HTMLElement).blur();
-              goUp();
-            }}>↑</button
+              goBack();
+            }}>←</button
+          >
+          <button
+            class="nav-btn"
+            type="button"
+            disabled={historyIndex >= history.length - 1}
+            title={$t("forward")}
+            onclick={(event) => {
+              (event.currentTarget as HTMLElement).blur();
+              goForward();
+            }}>→</button
           >
         </div>
-        <div class="tools-row">
-          <input
-            class="search"
-            type="search"
-            placeholder={$t("search")}
-            aria-label={$t("search")}
-            bind:this={searchInput}
-            value={query}
-            oninput={(event) => updateQuery((event.currentTarget as HTMLInputElement).value)}
-            onkeydown={onSearchKeydown}
-          />
+        <Breadcrumbs {dir} onnavigate={navigate} />
+        <button
+          class="up"
+          type="button"
+          title={$t("up")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            goUp();
+          }}>↑</button
+        >
+      </div>
+      <div class="tools-row">
+        <input
+          class="search"
+          type="search"
+          placeholder={$t("search")}
+          aria-label={$t("search")}
+          bind:this={searchInput}
+          value={query}
+          oninput={(event) => updateQuery((event.currentTarget as HTMLInputElement).value)}
+          onkeydown={onSearchKeydown}
+        />
+        <button
+          type="button"
+          class="toggle"
+          class:active={showHidden}
+          title={$t("hidden")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            toggleHidden();
+          }}>{$t("hidden")}</button
+        >
+        <button
+          type="button"
+          class="toggle"
+          class:active={hoverAutoplay}
+          title={$t("autoplayHint")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            toggleHoverAutoplay();
+          }}>{$t("autoplay")}</button
+        >
+        <div
+          class="icon-size"
+          role="group"
+          aria-label={$t("iconSize")}
+          title={$t("iconSize")}
+        >
           <button
             type="button"
             class="toggle"
-            class:active={showHidden}
-            title={$t("hidden")}
+            disabled={iconSize <= ICON_SIZES[0]}
+            title={$t("iconSmaller")}
+            aria-label={$t("iconSmaller")}
             onclick={(event) => {
               (event.currentTarget as HTMLElement).blur();
-              toggleHidden();
-            }}>{$t("hidden")}</button
+              stepIconSize(-1);
+            }}>−</button
           >
+          <span class="icon-size-value">{iconSize}px</span>
           <button
             type="button"
             class="toggle"
-            class:active={hoverAutoplay}
-            title={$t("autoplayHint")}
+            disabled={iconSize >= ICON_SIZES[ICON_SIZES.length - 1]}
+            title={$t("iconLarger")}
+            aria-label={$t("iconLarger")}
             onclick={(event) => {
               (event.currentTarget as HTMLElement).blur();
-              toggleHoverAutoplay();
-            }}>{$t("autoplay")}</button
-          >
-          <div
-            class="icon-size"
-            role="group"
-            aria-label={$t("iconSize")}
-            title={$t("iconSize")}
-          >
-            <button
-              type="button"
-              class="toggle"
-              disabled={iconSize <= ICON_SIZES[0]}
-              title={$t("iconSmaller")}
-              aria-label={$t("iconSmaller")}
-              onclick={(event) => {
-                (event.currentTarget as HTMLElement).blur();
-                stepIconSize(-1);
-              }}>−</button
-            >
-            <span class="icon-size-value">{iconSize}px</span>
-            <button
-              type="button"
-              class="toggle"
-              disabled={iconSize >= ICON_SIZES[ICON_SIZES.length - 1]}
-              title={$t("iconLarger")}
-              aria-label={$t("iconLarger")}
-              onclick={(event) => {
-                (event.currentTarget as HTMLElement).blur();
-                stepIconSize(1);
-              }}>+</button
-            >
-          </div>
-          <div class="sort" role="group" aria-label={$t("sortName")}>
-            {#each sortOptions as option (option.key)}
-              <button
-                type="button"
-                class:active={sortKey === option.key}
-                onclick={(event) => {
-                  (event.currentTarget as HTMLElement).blur();
-                  setSort(option.key);
-                }}>{option.label}{sortKey === option.key ? (sortDesc ? " ↓" : " ↑") : ""}</button
-              >
-            {/each}
-          </div>
-          <button
-            type="button"
-            class="toggle lang"
-            title={$t("language")}
-            onclick={(event) => {
-              (event.currentTarget as HTMLElement).blur();
-              toggleLocale();
-            }}>{$locale === "ru" ? "EN" : "RU"}</button
+              stepIconSize(1);
+            }}>+</button
           >
         </div>
-      </header>
+        <div class="sort" role="group" aria-label={$t("sortName")}>
+          {#each sortOptions as option (option.key)}
+            <button
+              type="button"
+              class:active={sortKey === option.key}
+              onclick={(event) => {
+                (event.currentTarget as HTMLElement).blur();
+                setSort(option.key);
+              }}>{option.label}{sortKey === option.key ? (sortDesc ? " ↓" : " ↑") : ""}</button
+            >
+          {/each}
+        </div>
+        <button
+          type="button"
+          class="toggle lang"
+          title={$t("language")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            toggleLocale();
+          }}>{$locale === "ru" ? "EN" : "RU"}</button
+        >
+      </div>
+    </header>    <aside class="list-pane">
       {#if listError}
         <p class="error list-error">{listError}</p>
       {/if}

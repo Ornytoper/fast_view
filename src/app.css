@@ -39,15 +39,23 @@ button {
   overflow: hidden;
   min-height: 0;
   flex: 1;
+  grid-template-areas:
+    "header"
+    "list";
   grid-template-columns: 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .app.with-preview {
+  grid-template-areas:
+    "header header"
+    "list preview";
   grid-template-columns: minmax(280px, 38%) 1fr;
 }
 
 .list-pane {
   display: flex;
+  grid-area: list;
   overflow: hidden;
   min-width: 0;
   min-height: 0;
@@ -62,7 +70,9 @@ button {
   gap: 6px;
   padding: 8px 10px;
   border-bottom: 1px solid var(--border);
+  background: var(--panel);
   font-size: 12px;
+  grid-area: header;
 }
 
 .nav-row {
@@ -224,6 +234,7 @@ button {
 
 .preview {
   display: flex;
+  grid-area: preview;
   overflow: hidden;
   min-width: 0;
   min-height: 0;
