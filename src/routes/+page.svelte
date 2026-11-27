@@ -24,6 +24,7 @@
     resolvePath,
     setSettings,
     trashPath,
+    videoPoster,
   } from "$lib/api";
   import { parentDir } from "$lib/format";
   import {
@@ -52,6 +53,9 @@
   let entries = $state<Entry[]>([]);
   let selected = $state(0);
   let preview = $state<PreviewState>({ status: "closed" });
+  let poster = $state<string | null>(null);
+  let posterPath: string | null = null;
+  let posterRequest = 0;
   let previewBody = $state<HTMLElement | null>(null);
   let listError = $state<string | null>(null);
   let query = $state("");
@@ -213,6 +217,16 @@
     }
   }
 
+  /** Кадр-подложка: приходит раньше, чем готово видео. */
+  async function loadPoster(entry: Entry) {
+    const id = ++posterRequest;
+    const url = await videoPoster(entry.path).catch(() => null);
+    if (id !== posterRequest || !url) return;
+    if (preview.status === "closed" || preview.entry.path !== entry.path) return;
+    poster = url;
+    posterPath = entry.path;
+  }
+
   async function openPreviewFor(entry: Entry) {
     if (entry.isDir) {
       preview = {
@@ -231,6 +245,18 @@
 
     const id = ++previewRequestId;
     preview = { status: "loading", entry };
+    // Тот же файл (повторное наведение) — подложку не перезапрашиваем,
+    // иначе на мгновение мелькает пустой кадр.
+    const keepPoster = posterPath === entry.path && poster !== null;
+    if (!keepPoster) {
+      poster = null;
+      posterPath = null;
+    }
+    if (isVideo(entry) && !keepPoster) {
+      void loadPoster(entry);
+    } else if (!keepPoster) {
+      posterRequest++;
+    }
     try {
       const payload = await fetchPreview(entry.path);
       if (id !== previewRequestId) return;
@@ -258,6 +284,9 @@
 
   async function openHexFor(entry: Entry) {
     const id = ++previewRequestId;
+    poster = null;
+    posterPath = null;
+    posterRequest++;
     preview = { status: "loading", entry };
     try {
       const payload = await hexPreview(entry.path);
@@ -275,6 +304,9 @@
     hoverOwned = false;
     hoverPinned = false;
     previewRequestId++;
+    posterRequest++;
+    poster = null;
+    posterPath = null;
     if (prefetchTimer) {
       clearTimeout(prefetchTimer);
       prefetchTimer = null;
@@ -1116,6 +1148,7 @@
       onhex={handleHex}
       onextract={openExtractDialog}
       autoplayVideo={hoverAutoplay}
+      poster={poster}
       onpreviewenter={keepHoverPreview}
       onpreviewleave={leaveHoverPane}
       onpreviewinteract={pinHoverPreview}

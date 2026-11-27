@@ -92,6 +92,7 @@ pub fn run() {
             commands::prefetch,
             commands::hex_preview,
             commands::debug_log,
+            commands::video_poster,
             commands::open_external,
             commands::extract_archive,
             commands::create_dir,

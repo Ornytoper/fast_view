@@ -15,6 +15,9 @@ use crate::office::file_key;
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Крупные файлы не перекодируем: превью не должно ждать минуты.
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
+/// Кадры-подложки маленькие, но их много: держим отдельный лимит.
+const MAX_POSTER_BYTES: u64 = 128 * 1024 * 1024;
+const POSTER_TIMEOUT: Duration = Duration::from_secs(10);
 const TRANSCODE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Транскодирование идёт по одному файлу за раз: при быстром листании
@@ -136,6 +139,71 @@ pub fn ensure_proxy(
     }
 }
 
+/// Быстрый кадр-подложка: пока транскод/загрузка не закончились, панель
+/// показывает его вместо чёрного прямоугольника. Ошибки не фатальны —
+/// вызывающая сторона просто остаётся без постера.
+pub fn ensure_poster(source: &Path, cache_dir: &Path) -> Result<Option<PathBuf>, String> {
+    if !ffmpeg_available() {
+        return Ok(None);
+    }
+
+    let dir = cache_dir.join("video").join("posters");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = file_key(source);
+    let target = dir.join(format!("{key}.jpg"));
+    if target.exists() {
+        return Ok(Some(target));
+    }
+
+    let partial = dir.join(format!("{key}.part.jpg"));
+    // Сначала пробуем кадр через полсекунды (обычно не чёрный), затем
+    // самый первый — так короткие клипы тоже получают подложку.
+    for seek in ["0.5", "0"] {
+        let _ = fs::remove_file(&partial);
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-ss",
+                seek,
+                "-i",
+            ])
+            .arg(source)
+            .args(["-frames:v", "1", "-an", "-q:v", "4"])
+            .arg(&partial)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("ffmpeg: {e}"))?;
+
+        let started = Instant::now();
+        let ok = loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(status) => break status.success(),
+                None if started.elapsed() > POSTER_TIMEOUT => {
+                    stop(&mut child);
+                    break false;
+                }
+                None => thread::sleep(Duration::from_millis(20)),
+            }
+        };
+
+        let size = fs::metadata(&partial).map(|meta| meta.len()).unwrap_or(0);
+        if ok && size > 0 {
+            fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+            evict(&dir, MAX_POSTER_BYTES, &target);
+            return Ok(Some(target));
+        }
+    }
+
+    let _ = fs::remove_file(&partial);
+    Ok(None)
+}
+
 fn stop(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -226,6 +294,41 @@ mod tests {
         assert!(!paths[0].exists(), "самый старый удалён");
         assert!(!paths[1].exists(), "второй по давности удалён");
         assert!(paths[2].exists(), "только что созданный сохранён");
+    }
+
+    #[test]
+    fn poster_is_extracted_and_cached() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src.webm");
+        let status = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=160x120:rate=10:duration=2")
+            .args(["-c:v", "libvpx-vp9", "-b:v", "150k"])
+            .arg(&source)
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            return;
+        }
+
+        let poster = ensure_poster(&source, tmp.path())
+            .unwrap()
+            .expect("постер создан");
+        assert!(poster.extension().is_some_and(|ext| ext == "jpg"));
+        assert!(fs::metadata(&poster).unwrap().len() > 0);
+
+        let again = ensure_poster(&source, tmp.path()).unwrap().unwrap();
+        assert_eq!(poster, again, "повтор берётся из кэша");
     }
 
     #[test]

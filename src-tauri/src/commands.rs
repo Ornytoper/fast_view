@@ -513,6 +513,39 @@ fn unique_dir(parent: &Path, stem: &str) -> PathBuf {
     candidate
 }
 
+/// Кадр-подложка для видео: панель показывает его, пока идёт транскод
+/// или пока WebKit не выдал первый кадр.
+#[tauri::command]
+pub async fn video_poster(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<String>, String> {
+    let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
+    if !state.is_allowed(&canonical) {
+        return Err("path outside opened folder".into());
+    }
+    if !fastview_core::classify::mime_for_path(&canonical).starts_with("video/") {
+        return Ok(None);
+    }
+
+    let cache_dir = state.cache_dir().to_path_buf();
+    let poster = tauri::async_runtime::spawn_blocking(move || {
+        video_proxy::ensure_poster(&canonical, &cache_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let url = match poster {
+        Ok(Some(path)) => state.media_url(&path),
+        Ok(None) => None,
+        Err(error) => {
+            crate::debug_log(&format!("poster failed: {error}"));
+            None
+        }
+    };
+    Ok(url)
+}
+
 #[tauri::command]
 pub fn debug_log(message: String) {
     crate::debug_log(&format!("ui: {message}"));

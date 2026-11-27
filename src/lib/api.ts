@@ -16,6 +16,8 @@ export const prefetch = (paths: string[]) =>
   invoke<void>("prefetch", { paths });
 export const debugLog = (message: string) =>
   invoke<void>("debug_log", { message }).catch(() => {});
+export const videoPoster = (path: string) =>
+  invoke<string | null>("video_poster", { path });
 export const hexPreview = (path: string) =>
   invoke<PreviewPayload>("hex_preview", { path });
 export const openExternal = (path: string) =>

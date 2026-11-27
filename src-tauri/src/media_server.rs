@@ -282,6 +282,20 @@ mod tests {
     }
 
     #[test]
+    fn csp_allows_loopback_images() {
+        let config = include_str!("../tauri.conf.json");
+        let img_src = config
+            .split("img-src")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .expect("img-src в CSP");
+        assert!(
+            img_src.contains("http://127.0.0.1:*"),
+            "постеры с медиасервера иначе блокируются CSP: {img_src}"
+        );
+    }
+
+    #[test]
     fn ignores_query_string_after_token() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("clip.mp4");

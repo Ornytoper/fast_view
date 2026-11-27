@@ -13,6 +13,7 @@
     onhex,
     onextract,
     autoplayVideo,
+    poster = null,
     onpreviewenter,
     onpreviewleave,
     onpreviewinteract,
@@ -25,6 +26,7 @@
     onhex: (entry: Entry, remember: boolean) => void;
     onextract: (entry: Entry) => void;
     autoplayVideo: boolean;
+    poster?: string | null;
     onpreviewenter: () => void;
     onpreviewleave: () => void;
     onpreviewinteract: () => void;
@@ -34,6 +36,9 @@
   let mediaEl = $state<HTMLVideoElement | null>(null);
   let mediaSrc = $state<string | null>(null);
   let loadedUrl: string | null = null;
+  /// Пока идёт подготовка/первый кадр — поверх видео показываем постер.
+  let starting = $state(false);
+  let starterTimer: ReturnType<typeof setTimeout> | null = null;
 
   const mediaPayload = $derived(
     view.status === "open" && view.payload.kind === "media" ? view.payload : null,
@@ -43,6 +48,7 @@
     view.status === "open" &&
     !(view.payload.kind === "media" && view.payload.video)
   );
+  const preparing = $derived(view.status === "loading" || starting);
 
   $effect(() => {
     const payload = mediaPayload;
@@ -67,6 +73,7 @@
     if (!active) {
       if (view.status === "closed" || showingOther) {
         element.pause();
+        starting = false;
       }
       return;
     }
@@ -75,6 +82,7 @@
 
     // Тот же файл — просто продолжаем играть.
     if (loadedUrl === url) {
+      starting = false;
       element.muted = autoplayVideo;
       if (autoplayVideo && element.paused) element.play().catch(() => {});
       return;
@@ -85,6 +93,13 @@
     let cancelled = false;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
     loadedUrl = url;
+    starting = true;
+    if (starterTimer) clearTimeout(starterTimer);
+    // Страховка: не держим постер поверх контролов, если играть так и не начали.
+    starterTimer = setTimeout(() => {
+      starterTimer = null;
+      starting = false;
+    }, 3000);
 
     element.muted = true;
     element.pause();
@@ -130,7 +145,19 @@
     return () => {
       cancelled = true;
       if (watchdog) clearTimeout(watchdog);
+      if (starterTimer) clearTimeout(starterTimer);
     };
+  });
+
+  // Первый настоящий кадр — убираем подложку со спиннером.
+  $effect(() => {
+    const element = mediaEl;
+    if (!element) return;
+    const onPlaying = () => {
+      starting = false;
+    };
+    element.addEventListener("playing", onPlaying);
+    return () => element.removeEventListener("playing", onPlaying);
   });
 
   $effect(() => {
@@ -167,19 +194,32 @@
 
   <div class="body" bind:this={bodyEl}>
     <div class="media-holder" class:hidden={showingOther}>
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video
-        class="media-video"
-        bind:this={mediaEl}
-        controls
-        preload="metadata"
-        autoplay={autoplayVideo}
-        muted={autoplayVideo}
-        playsinline
-      ></video>
+      <div class="media-frame">
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video
+          class="media-video"
+          bind:this={mediaEl}
+          controls
+          preload="metadata"
+          autoplay={autoplayVideo}
+          muted={autoplayVideo}
+          playsinline
+        ></video>
+        {#if preparing && (poster || videoActive)}
+          <div class="media-overlay">
+            {#if poster}
+              <img class="media-poster" src={poster} alt="" />
+            {/if}
+            <div class="media-loading">
+              <span class="spinner" aria-hidden="true"></span>
+              <span class="media-loading-label">{$t("decoding")}</span>
+            </div>
+          </div>
+        {/if}
+      </div>
     </div>
 
-    {#if view.status === "loading"}
+    {#if view.status === "loading" && !poster}
       <p class="muted">{$t("loading")}</p>
     {:else if view.status === "error"}
       <p class="error">{view.message}</p>
