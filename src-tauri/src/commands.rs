@@ -58,7 +58,7 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
 
     let fastview_dir = std::env::var("FASTVIEW_DIR").ok().map(PathBuf::from);
     let last_dir = Settings::load().last_dir;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = dirs::home_dir();
 
     let dir = choose_initial_dir(request.as_ref(), fastview_dir, Some(last_dir), home)
         .ok_or_else(|| "cannot determine initial directory".to_string())?;
@@ -862,11 +862,7 @@ pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), Str
     if !state.is_allowed(&canonical) {
         return Err("path outside opened folder".into());
     }
-    std::process::Command::new("xdg-open")
-        .arg(canonical)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    open::that(&canonical).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

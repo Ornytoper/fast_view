@@ -28,9 +28,10 @@ pub struct AppState {
 }
 
 fn default_cache_dir() -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+    if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
+        return PathBuf::from(dir).join("fastview");
+    }
+    dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("fastview")
 }

@@ -24,14 +24,19 @@ fastview-core = { path = "../crates/core" }
 percent-encoding = "2"
 url = "2"
 tauri-plugin-single-instance = "2"
-zbus = { version = "6", default-features = false, features = ["tokio", "tokio-multithread", "service"] }
 notify = "8"
+open = "5"
+dirs = "5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+tauri-plugin-dialog = "2"
+trash = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# D-Bus-превьюер и X11-привязки нужны только на Linux.
+zbus = { version = "6", default-features = false, features = ["tokio", "tokio-multithread", "service"] }
 gtk = "0.18"
 gdkx11 = "0.18"
 x11rb = "0.13"
-tauri-plugin-dialog = "2"
-trash = "5"
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -1,10 +1,10 @@
 # fast_view
 
-Быстрый просмотр файлов в Linux по клавише Space.
+Быстрый просмотр файлов по Space (Linux), есть сборки для macOS и Windows.
 
 ## Статус
 
-Версия 1.15.0: просмотр файлов по Space, каталог, текст/код, изображения,
+Версия 1.16.0: просмотр файлов по Space, каталог, текст/код, изображения,
 PDF, офис, таблицы, архивы, шрифты, hex, настройки, ru/en,
 интеграция с Nautilus и Dolphin.
 
@@ -45,6 +45,27 @@ PDF, офис, таблицы, архивы, шрифты, hex, настройк
 
 Иконка приложения сгенерирована в ComfyUI (FLUX 3 Klein) и лежит в
 `data/icon-flux.png`; из неё собираются все размеры через `npm run tauri icon`.
+
+## Сборка на macOS и Windows
+
+Код кроссплатформенный: `Space` в Nautilus/Dolphin, D-Bus и X11-интеграция —
+только Linux. Каталоги настроек/кэша на других ОС платформенные
+(`~/Library/Application Support`, `%APPDATA%`).
+
+macOS (Apple Silicon или Intel):
+
+    brew install node rust ffmpeg   # ffmpeg нужен для видео-превью webm
+    npm install
+    npm run tauri build             # .app и .dmg в target/release/bundle
+
+Windows:
+
+    # Node.js LTS, Rust (MSVC toolchain), VS Build Tools
+    # ffmpeg.exe в PATH — для видео-превью webm
+    npm install
+    npm run tauri build             # NSIS-установщик в target/release/bundle
+
+Отладка на этих платформах: `npm run tauri dev`.
 
 Тег `v*` запускает `.github/workflows/release.yml`: проверки, сборка пакетов
 и GitHub-релиз.

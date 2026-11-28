@@ -48,6 +48,8 @@ pub fn run() {
     // NVDEC VP9 на некоторых системах создаёт пайплайн, но не выдаёт кадры
     // (readyState=2, currentTime=0). Принудительно используем
     // программный декодер (vp9dec/libvpx или avdec_vp9).
+    // На macOS/Windows GStreamer не используется (Webview играет сам).
+    #[cfg(target_os = "linux")]
     if std::env::var("FASTVIEW_GST_RANK").is_err() {
         // Safety: runs before any thread spawn.
         unsafe {

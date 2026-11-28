@@ -11,11 +11,22 @@ permissions:
 
 jobs:
   publish:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            args: --bundles deb,appimage
+          - os: windows-latest
+            args: --bundles nsis
+          - os: macos-latest
+            args: --bundles dmg
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: System deps
+      - name: System deps (Linux)
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -34,11 +45,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: npm ci
-      - run: npm run check
 
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - name: Checks
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          npm run check
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -49,9 +63,11 @@ jobs:
           releaseBody: |
             Быстрый просмотр файлов в Linux по клавише Space.
 
-            Пакеты: `.deb` (Debian/Ubuntu) и `.AppImage` (любой дистрибутив).
+            Пакеты: `.deb` (Debian/Ubuntu), `.AppImage` (любой дистрибутив),
+            NSIS-установщик (Windows), `.app`/`.dmg` (macOS).
             После установки интеграция с Nautilus/Dolphin включается скриптом
-            `scripts/install-integration.sh`.
+            `scripts/install-integration.sh` (только Linux).
+            Для видео-превью на macOS/Windows нужен ffmpeg в PATH.
           releaseDraft: false
           prerelease: false
-          args: --bundles deb,appimage
+          args: ${{ matrix.args }}

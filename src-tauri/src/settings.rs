@@ -81,10 +81,13 @@ impl Settings {
 }
 
 fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .unwrap_or_else(std::env::temp_dir)
+    // На Linux XDG-переменные остаются приоритетом; на macOS/Windows
+    // используются платформенные каталоги (~/Library/Application Support,
+    // %APPDATA%).
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(dir);
+    }
+    dirs::config_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 #[cfg(test)]
