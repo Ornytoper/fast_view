@@ -20,7 +20,8 @@ jobs:
           - os: windows-latest
             args: --bundles nsis
           - os: macos-latest
-            args: --bundles dmg
+            # universal: один dmg и для Apple Silicon, и для Intel
+            args: --target universal-apple-darwin --bundles dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +45,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Rust targets (universal macOS)
+        if: matrix.os == 'macos-latest'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
       - run: npm ci
 
       - name: Checks
@@ -64,7 +69,8 @@ jobs:
             Быстрый просмотр файлов в Linux по клавише Space.
 
             Пакеты: `.deb` (Debian/Ubuntu), `.AppImage` (любой дистрибутив),
-            NSIS-установщик (Windows), `.app`/`.dmg` (macOS).
+            NSIS-установщик (Windows), universal `.dmg` (macOS Apple
+            Silicon и Intel).
             После установки интеграция с Nautilus/Dolphin включается скриптом
             `scripts/install-integration.sh` (только Linux).
             Для видео-превью на macOS/Windows нужен ffmpeg в PATH.
