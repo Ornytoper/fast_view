@@ -15,6 +15,8 @@ export type TextPreview = {
   truncated: boolean;
   size: number;
   mime: string;
+  /** Маркер бэкенда (например, extracted-text) — локализуется в UI. */
+  note?: string;
 };
 
 export type ImagePreview = {
@@ -86,9 +88,7 @@ export type MediaPreview = {
 
 export type PdfPreview = {
   kind: "pdf";
-  pages: string[];
-  pageCount: number;
-  truncatedPages: boolean;
+  url: string;
   mime: string;
   size: number;
 };

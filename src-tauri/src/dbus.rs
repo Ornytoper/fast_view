@@ -1,4 +1,6 @@
 pub const EVENT_OPEN: &str = "open-request";
+// На Linux используется D-Bus-обработчиком, на других платформах мёртв.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const EVENT_CLOSE: &str = "close-request";
 
 #[cfg(target_os = "linux")]

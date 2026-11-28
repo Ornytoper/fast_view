@@ -463,17 +463,21 @@ button {
 
 .pdf-page {
   max-width: 100%;
+  width: min(100%, 800px);
   margin: 0;
+  /* Заготовка страницы держит высоту по пропорциям до рендера canvas. */
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
 }
 
-.pdf-page img {
+.pdf-page canvas {
   display: block;
   max-width: 100%;
   margin: 0 auto;
-  border: 1px solid var(--border);
   border-radius: 4px;
   background: #fff;
-  box-shadow: 0 6px 18px rgb(0 0 0 / 35%);
 }
 
 .pdf-page figcaption {

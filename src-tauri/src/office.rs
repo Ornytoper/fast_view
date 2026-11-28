@@ -38,12 +38,122 @@ pub fn file_key(path: &Path) -> String {
 pub struct Office {
     cache_dir: PathBuf,
     lock: Arc<Mutex<()>>,
+    executable: Option<PathBuf>,
 }
 
 impl Office {
     pub fn new(cache_dir: PathBuf, lock: Arc<Mutex<()>>) -> Self {
-        Self { cache_dir, lock }
+        Self {
+            cache_dir,
+            lock,
+            executable: find_soffice(),
+        }
     }
+
+    /// Найден ли LibreOffice: если нет, рендерер уйдёт в текстовый фолбэк.
+    pub fn available(&self) -> bool {
+        self.executable.is_some()
+    }
+}
+
+/// Путь к `soffice` в PATH (только для поиска исполняемого файла).
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Ищет LibreOffice на всех платформах: PATH, стандартные места установки
+/// (macOS: /Applications, Windows: Program Files), реестр Windows.
+pub fn find_soffice() -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(discover_soffice).clone()
+}
+
+fn discover_soffice() -> Option<PathBuf> {
+    let (name, exe) = if cfg!(windows) {
+        ("soffice.com", "soffice.exe")
+    } else {
+        ("soffice", "soffice")
+    };
+
+    // 1. PATH (Linux-пакеты, самодельные установки).
+    if let Some(found) = find_in_path(name) {
+        return Some(found);
+    }
+
+    // 2. Стандартные места установки.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if cfg!(target_os = "macos") {
+        for base in [
+            "/Applications/LibreOffice.app/Contents/MacOS",
+            &format!(
+                "{}/Applications/LibreOffice.app/Contents/MacOS",
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .and_then(|home| home.into_os_string().into_string().ok())
+                    .unwrap_or_default()
+            ),
+        ] {
+            candidates.push(PathBuf::from(&base).join(exe));
+        }
+    } else if cfg!(windows) {
+        for var in ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"] {
+            if let Some(base) = std::env::var_os(var) {
+                candidates.push(
+                    PathBuf::from(base)
+                        .join("LibreOffice")
+                        .join("program")
+                        .join(exe),
+                );
+            }
+        }
+    }
+    if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
+        return Some(found);
+    }
+
+    // 3. Windows: реестр (InstallPath из деинсталлятора LibreOffice).
+    if cfg!(windows) {
+        if let Some(found) = soffice_from_windows_registry() {
+            return Some(found);
+        }
+    }
+
+    None
+}
+
+/// `reg query` по разделам LibreOffice — установка не в Program Files.
+fn soffice_from_windows_registry() -> Option<PathBuf> {
+    let output = Command::new("reg")
+        .args(["query", r"HKEY_LOCAL_MACHINE\SOFTWARE\LibreOffice", "/s"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+
+    // Ищем любой .exe-путь, из которого можно вычислить папку установки.
+    for token in text.split_whitespace().rev() {
+        if !token.to_ascii_lowercase().ends_with(".exe") {
+            continue;
+        }
+        let Some(dir) = PathBuf::from(token)
+            .parent()
+            .map(std::path::Path::to_path_buf)
+        else {
+            continue;
+        };
+        // Deинсталлятор лежит в корне установки, soffice.exe — в program/.
+        for candidate in [
+            dir.join("program").join("soffice.exe"),
+            dir.join("soffice.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 impl OfficeConverter for Office {
@@ -69,7 +179,7 @@ impl OfficeConverter for Office {
         let profile = self.cache_dir.join("lo-profile");
         fs::create_dir_all(&profile).map_err(|e| e.to_string())?;
 
-        if let Err(error) = run_soffice(source, &work, &profile) {
+        if let Err(error) = run_soffice(self.executable.as_deref(), source, &work, &profile) {
             let _ = fs::remove_dir_all(&work);
             return Err(error);
         }
@@ -134,10 +244,18 @@ fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
     }
 }
 
-fn run_soffice(source: &Path, out_dir: &Path, profile: &Path) -> Result<(), String> {
+fn run_soffice(
+    executable: Option<&Path>,
+    source: &Path,
+    out_dir: &Path,
+    profile: &Path,
+) -> Result<(), String> {
     let profile_uri = format!("file://{}", profile.display());
 
-    let mut child = Command::new("soffice")
+    // На macOS/Windows soffice обычно не в PATH: берём найденный путь.
+    let program = executable.unwrap_or_else(|| Path::new("soffice"));
+
+    let mut child = Command::new(program)
         .arg("--headless")
         .arg("--norestore")
         .arg(format!("-env:UserInstallation={profile_uri}"))

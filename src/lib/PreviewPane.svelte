@@ -2,6 +2,7 @@
   import { debugLog } from "./api";
   import { formatSize } from "./format";
   import { t } from "./i18n";
+  import PdfView from "./PdfView.svelte";
   import type { Entry, PreviewState } from "./types";
 
   let {
@@ -328,6 +329,9 @@
       </div>
     {:else if view.status === "open" && view.payload.kind === "text"}
       <pre>{view.payload.text}{view.payload.truncated ? "\n\n" + $t("truncated") : ""}</pre>
+      {#if view.payload.note === "extracted-text"}
+        <p class="meta note">{$t("textExtracted")}</p>
+      {/if}
       <p class="meta">{view.payload.mime} · {view.payload.encoding}</p>
     {:else if view.status === "open" && view.payload.kind === "image"}
       <img src={view.payload.url} alt={view.entry.name} />
@@ -394,19 +398,7 @@
         </div>
       {/if}
     {:else if view.status === "open" && view.payload.kind === "pdf"}
-      <div class="pdf-pages">
-        {#each view.payload.pages as page, index (index)}
-          <figure class="pdf-page">
-            <img src={page} alt={$t("pageShort", { number: index + 1 })} />
-            <figcaption>{$t("pageShort", { number: index + 1 })}</figcaption>
-          </figure>
-        {/each}
-      </div>
-      <p class="meta">
-        {$t("pdfSummary", { pages: view.payload.pageCount })}{view.payload.truncatedPages
-          ? " · " + $t("showingFirst", { count: view.payload.pages.length })
-          : ""} · {formatSize(view.payload.size)}
-      </p>
+      <PdfView url={view.payload.url} size={view.payload.size} />
     {:else if view.status === "open" && view.payload.kind === "html"}
       <iframe
         class="html-frame"

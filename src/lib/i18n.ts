@@ -75,6 +75,8 @@ const ru: Dictionary = {
   pageShort: "стр. {number}",
   pdfSummary: "PDF · {pages} стр.",
   showingFirst: "показаны первые {count}",
+  pdfLoading: "Открываю PDF…",
+  textExtracted: "Текст извлечён без форматирования; для постраничного вида установите LibreOffice",
   footer: "Space — закрыть · H — hex · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть",
   folderReason: "Папка — Enter, чтобы открыть (сетка превью появится позже)",
 };
@@ -150,6 +152,8 @@ const en: Dictionary = {
   pageShort: "p. {number}",
   pdfSummary: "PDF · {pages} pages",
   showingFirst: "showing first {count}",
+  pdfLoading: "Opening PDF…",
+  textExtracted: "Text extracted without formatting; install LibreOffice for a page-by-page view",
   footer: "Space — close · H — hex · ↑↓ — select · PgUp/PgDn — scroll · Enter — open",
   folderReason: "Folder — press Enter to open (grid preview comes later)",
 };

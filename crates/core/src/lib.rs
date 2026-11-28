@@ -2,6 +2,7 @@ pub mod archive_extract;
 pub mod classify;
 pub mod formats;
 pub mod listing;
+pub mod officetext;
 pub mod paths;
 pub mod preview;
 pub mod preview_cache;

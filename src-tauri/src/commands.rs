@@ -18,7 +18,6 @@ use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 
 use crate::cli;
 use crate::office::Office;
-use crate::pdf::PdfPages;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::video_proxy;
@@ -154,9 +153,7 @@ pub enum PreviewPayload {
         loop_hint: bool,
     },
     Pdf {
-        pages: Vec<String>,
-        page_count: u32,
-        truncated_pages: bool,
+        url: String,
         mime: String,
         size: u64,
     },
@@ -188,12 +185,12 @@ pub async fn preview(state: State<'_, AppState>, path: String) -> Result<Preview
     let office_lock = state.office_lock();
     let render_cancel = cancel.clone();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
+        // LibreOffice есть не везде: без него офисные документы показываются
+        // нативным извлечением текста, а не ошибкой.
         let office = Office::new(cache_dir.clone(), office_lock);
-        let pages = PdfPages::new(cache_dir);
         let ctx = RenderContext {
             cancel: Some(render_cancel),
-            office: Some(&office),
-            pdf: Some(&pages),
+            office: office.available().then_some(&office),
             ..Default::default()
         };
         render_preview(&render_path, &ctx)
@@ -215,13 +212,10 @@ async fn finish_media(
     state: &AppState,
     cancel: Arc<AtomicBool>,
 ) -> Result<PreviewPayload, String> {
-    let (mime, size) = match payload {
+    let (mime, size, video) = match payload {
         PreviewPayload::Media {
-            mime,
-            size,
-            video: true,
-            ..
-        } => (mime, size),
+            mime, size, video, ..
+        } => (mime, size, video),
         PreviewPayload::Image { size, .. } if video_proxy::needs_image_proxy(source) => {
             // WebKitGTK не умеет AVIF/TIFF: показываем PNG-копию из кэша.
             let source_path = source.to_path_buf();
@@ -248,6 +242,36 @@ async fn finish_media(
         }
         other => return Ok(other),
     };
+
+    if !video {
+        // Аудио, которое webview не играет нативно (ogg/opus в WKWebView,
+        // wma/ape/экзотика везде), перекодируется в MP3.
+        let source_path = source.to_path_buf();
+        let cache_dir = state.cache_dir().to_path_buf();
+        let proxy = tauri::async_runtime::spawn_blocking(move || {
+            video_proxy::ensure_audio_proxy(&source_path, &cache_dir, &cancel)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let target = match proxy {
+            Err(error) if error == "cancelled" => return Err(error),
+            Err(error) => {
+                crate::debug_log(&format!("audio proxy failed: {error}"));
+                source.to_path_buf()
+            }
+            Ok(Some(path)) => path,
+            Ok(None) => source.to_path_buf(),
+        };
+
+        return Ok(PreviewPayload::Media {
+            url: media_url_with_nonce(state, &target),
+            mime,
+            size,
+            video: false,
+            loop_hint: false,
+        });
+    }
 
     let source_path = source.to_path_buf();
     let cache_dir = state.cache_dir().to_path_buf();
@@ -452,15 +476,11 @@ fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> Previ
             }
         }
         RenderedPreview::Pdf {
-            pages,
-            page_count,
-            truncated_pages,
+            pdf_path,
             mime,
             size,
         } => PreviewPayload::Pdf {
-            pages: pages.iter().map(|page| file_url(page)).collect(),
-            page_count,
-            truncated_pages,
+            url: file_url(&pdf_path),
             mime,
             size,
         },

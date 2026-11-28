@@ -28,7 +28,9 @@ pub struct Classification {
     pub binary: bool,
 }
 
-const OFFICE_EXTS: &[&str] = &["doc", "docx", "odt", "rtf", "ppt", "pptx", "odp"];
+const OFFICE_EXTS: &[&str] = &[
+    "doc", "docx", "docm", "dotx", "dotm", "odt", "ott", "rtf", "ppt", "pptx", "odp",
+];
 const TABLE_EXTS: &[&str] = &["csv", "tsv", "xlsx", "xls", "ods"];
 const HTML_EXTS: &[&str] = &["html", "htm"];
 const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
@@ -38,7 +40,10 @@ const ARCHIVE_EXTS: &[&str] = &[
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico",
 ];
-const AUDIO_EXTS: &[&str] = &["mp3", "ogg", "oga", "wav", "flac", "m4a", "opus", "aac"];
+const AUDIO_EXTS: &[&str] = &[
+    "mp3", "ogg", "oga", "ogx", "wav", "flac", "m4a", "m4b", "opus", "aac", "weba", "aif", "aiff",
+    "aifc", "wma", "ape", "mka", "wv", "dsf", "dff", "ac3", "dts", "mpc",
+];
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "avi", "m4v"];
 
 /// MIME-типы, которые, несмотря на `application/*`, являются текстом.

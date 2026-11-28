@@ -15,23 +15,10 @@ use crate::{
 /// Больше этого размера картинка не отдаётся инлайном (для превью хватает миниатюр).
 pub const MAX_INLINE_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
-pub const MAX_PDF_PAGES: usize = 5;
 
 /// Конвертация офисных документов во временный PDF.
 pub trait OfficeConverter: Send + Sync {
     fn convert_to_pdf(&self, source: &Path) -> Result<PathBuf, String>;
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PdfRendered {
-    pub pages: Vec<PathBuf>,
-    pub page_count: u32,
-    pub truncated: bool,
-}
-
-/// Рендер страниц PDF в картинки.
-pub trait PdfPageRenderer: Send + Sync {
-    fn render_pages(&self, pdf: &Path) -> Result<PdfRendered, String>;
 }
 
 /// Результат работы рендерера — ещё без URL протокола (это забота слоя Tauri).
@@ -69,9 +56,8 @@ pub enum RenderedPreview {
         video: bool,
     },
     Pdf {
-        pages: Vec<PathBuf>,
-        page_count: u32,
-        truncated_pages: bool,
+        /// Файл PDF для рендера на стороне фронтенда (pdf.js).
+        pdf_path: PathBuf,
         mime: String,
         size: u64,
     },
@@ -107,7 +93,7 @@ impl RenderedPreview {
                     + 64
             }
             Self::Html { .. } | Self::Font { .. } | Self::Media { .. } => 256,
-            Self::Pdf { pages, .. } => pages.len() * 64 + 128,
+            Self::Pdf { .. } => 256,
             Self::Unsupported { reason, mime, .. } => reason.len() + mime.len() + 64,
         }
     }
@@ -118,7 +104,6 @@ pub struct RenderContext<'a> {
     pub max_text_bytes: usize,
     pub cancel: Option<Arc<AtomicBool>>,
     pub office: Option<&'a dyn OfficeConverter>,
-    pub pdf: Option<&'a dyn PdfPageRenderer>,
     /// Голова файла (первые 8 КБ), прочитанная классификатором. Позволяет
     /// текстовому рендереру не открывать файл второй раз.
     pub head: Vec<u8>,
@@ -130,7 +115,6 @@ impl Default for RenderContext<'_> {
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
             cancel: None,
             office: None,
-            pdf: None,
             head: Vec::new(),
         }
     }
@@ -367,22 +351,12 @@ impl Renderer for PdfRenderer {
         &self,
         path: &Path,
         class: &Classification,
-        ctx: &RenderContext<'_>,
+        _ctx: &RenderContext<'_>,
     ) -> Result<RenderedPreview, String> {
-        let Some(renderer) = ctx.pdf else {
-            return Ok(RenderedPreview::Unsupported {
-                mime: class.mime.clone(),
-                binary: true,
-                size: file_size(path),
-                reason: "Для PDF нужен poppler (pdftoppm)".into(),
-            });
-        };
-
-        let rendered = renderer.render_pages(path)?;
+        // Страницы рендерит фронтенд (pdf.js) — работает на всех платформах
+        // без poppler. Протокол отдаёт файл с поддержкой Range-запросов.
         Ok(RenderedPreview::Pdf {
-            pages: rendered.pages,
-            page_count: rendered.page_count,
-            truncated_pages: rendered.truncated,
+            pdf_path: path.to_path_buf(),
             mime: class.mime.clone(),
             size: file_size(path),
         })
@@ -404,25 +378,37 @@ impl Renderer for OfficeRenderer {
         class: &Classification,
         ctx: &RenderContext<'_>,
     ) -> Result<RenderedPreview, String> {
-        let (Some(converter), Some(pdf_renderer)) = (ctx.office, ctx.pdf) else {
-            return Ok(RenderedPreview::Unsupported {
+        let size = file_size(path);
+        let ext = crate::classify::extension(path).unwrap_or_default();
+
+        if let Some(converter) = ctx.office {
+            let pdf = converter.convert_to_pdf(path)?;
+            return Ok(RenderedPreview::Pdf {
+                pdf_path: pdf,
+                mime: "application/pdf".into(),
+                size,
+            });
+        }
+
+        // Фолбэк без LibreOffice: нативное извлечение текста.
+        match crate::officetext::extract_office_text(path, &ext) {
+            Ok((text, truncated)) => {
+                let mut text =
+                    crate::preview::TextPreview::new(text, "UTF-8".into(), truncated, size);
+                // Маркер для фронтенда: покажет локализованную пометку.
+                text.note = Some("extracted-text".into());
+                Ok(RenderedPreview::Text {
+                    text,
+                    mime: class.mime.clone(),
+                })
+            }
+            Err(error) => Ok(RenderedPreview::Unsupported {
                 mime: class.mime.clone(),
                 binary: true,
-                size: file_size(path),
-                reason: "Для офисных документов нужен LibreOffice".into(),
-            });
-        };
-
-        let pdf = converter.convert_to_pdf(path)?;
-        let rendered = pdf_renderer.render_pages(&pdf)?;
-
-        Ok(RenderedPreview::Pdf {
-            pages: rendered.pages,
-            page_count: rendered.page_count,
-            truncated_pages: rendered.truncated,
-            mime: "application/pdf".into(),
-            size: file_size(path),
-        })
+                size,
+                reason: format!("Для постраничного просмотра установите LibreOffice ({error})"),
+            }),
+        }
     }
 }
 
@@ -492,7 +478,6 @@ pub fn render_preview(path: &Path, ctx: &RenderContext<'_>) -> Result<RenderedPr
         max_text_bytes: ctx.max_text_bytes,
         cancel: ctx.cancel.clone(),
         office: ctx.office,
-        pdf: ctx.pdf,
     };
     renderer.render(path, &class, &ctx)
 }
@@ -502,21 +487,10 @@ mod tests {
     use super::*;
 
     struct FakeOffice(PathBuf);
-    struct FakePdfPages;
 
     impl OfficeConverter for FakeOffice {
         fn convert_to_pdf(&self, _source: &Path) -> Result<PathBuf, String> {
             Ok(self.0.clone())
-        }
-    }
-
-    impl PdfPageRenderer for FakePdfPages {
-        fn render_pages(&self, pdf: &Path) -> Result<PdfRendered, String> {
-            Ok(PdfRendered {
-                pages: vec![pdf.to_path_buf()],
-                page_count: 3,
-                truncated: true,
-            })
         }
     }
 
@@ -584,13 +558,44 @@ mod tests {
     }
 
     #[test]
-    fn docx_without_office_falls_back_to_hint() {
+    fn docx_without_office_extracts_text_natively() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("doc.docx");
-        std::fs::write(&path, b"PK\x03\x04").unwrap();
+        // Минимальный docx: zip с word/document.xml.
+        let file = std::fs::File::create(&path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file::<_, ()>(
+                "word/document.xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        std::io::Write::write_all(
+            &mut writer,
+            b"<w:document><w:body><w:p><w:t>Native text</w:t></w:p></w:body></w:document>",
+        )
+        .unwrap();
+        writer.finish().unwrap();
 
         match render_preview(&path, &RenderContext::default()).unwrap() {
-            RenderedPreview::Unsupported { reason, .. } => assert!(reason.contains("LibreOffice")),
+            RenderedPreview::Text { text, .. } => {
+                assert!(text.text.contains("Native text"), "{text:?}");
+                assert_eq!(text.note.as_deref(), Some("extracted-text"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn legacy_doc_without_office_is_unsupported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("doc.doc");
+        std::fs::write(&path, b"\xd0\xcf\x11\xe0 legacy word").unwrap();
+
+        match render_preview(&path, &RenderContext::default()).unwrap() {
+            RenderedPreview::Unsupported { reason, .. } => {
+                assert!(reason.contains("LibreOffice"), "{reason:?}")
+            }
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -603,24 +608,15 @@ mod tests {
         let pdf = tmp.path().join("doc.pdf");
         std::fs::write(&pdf, b"%PDF-1.4").unwrap();
 
-        let office = FakeOffice(pdf);
-        let pdf_renderer = FakePdfPages;
+        let office = FakeOffice(pdf.clone());
         let ctx = RenderContext {
             office: Some(&office),
-            pdf: Some(&pdf_renderer),
             ..Default::default()
         };
 
         match render_preview(&path, &ctx).unwrap() {
-            RenderedPreview::Pdf {
-                pages,
-                page_count,
-                truncated_pages,
-                ..
-            } => {
-                assert_eq!(pages.len(), 1);
-                assert_eq!(page_count, 3);
-                assert!(truncated_pages);
+            RenderedPreview::Pdf { pdf_path, .. } => {
+                assert_eq!(pdf_path, pdf);
             }
             other => panic!("unexpected {other:?}"),
         }

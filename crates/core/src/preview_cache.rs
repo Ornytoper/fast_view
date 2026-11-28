@@ -100,6 +100,7 @@ mod tests {
                 encoding: "UTF-8".into(),
                 truncated: false,
                 size: preview.len() as u64,
+                note: None,
             },
             mime: "text/plain".into(),
         }

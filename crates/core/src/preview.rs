@@ -17,6 +17,21 @@ pub struct TextPreview {
     pub encoding: String,
     pub truncated: bool,
     pub size: u64,
+    /// Пометка для интерфейса (например, «текст извлечён без форматирования»).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl TextPreview {
+    pub fn new(text: String, encoding: String, truncated: bool, size: u64) -> Self {
+        Self {
+            text,
+            encoding,
+            truncated,
+            size,
+            note: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,6 +96,7 @@ fn decode_preview(bytes: &[u8], truncated: bool, size: u64) -> TextPreview {
         encoding: encoding.name().to_string(),
         truncated,
         size,
+        note: None,
     }
 }
 

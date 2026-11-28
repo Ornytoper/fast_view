@@ -21,6 +21,8 @@ pub struct AppState {
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
+    // Sushi-семантика закрытия по повторному Space — только на Linux.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     last_shown: Mutex<Option<PathBuf>>,
     cache_dir: PathBuf,
     office_lock: Arc<Mutex<()>>,
@@ -114,6 +116,7 @@ impl AppState {
     }
 
     /// Sushi-семантика: Space на уже показанном файле закрывает окно.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub fn should_close_instead(&self, path: &Path, close_if_shown: bool) -> bool {
         let mut last = self.last_shown.lock().unwrap();
 

@@ -259,9 +259,6 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         Ok(meta) => meta,
         Err(_) => return plain(StatusCode::NOT_FOUND, "unreadable"),
     };
-    if meta.len() > MAX_INLINE_BYTES {
-        return plain(StatusCode::PAYLOAD_TOO_LARGE, "too large");
-    }
 
     if let Some(size) = thumb {
         let data = thumbnail_cached(app, &canonical, &meta, size);
@@ -271,6 +268,7 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "private, max-age=300")
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(data)
                 .unwrap(),
             None => plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, "no thumbnail"),
@@ -284,12 +282,19 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         .and_then(|value| value.to_str().ok())
         .and_then(|value| parse_range(value, meta.len()));
 
+    // Инлайн-лимит не должен отсекать большие PDF: клиент читает их
+    // по диапазонам (pdf.js), поэтому проверяем только для полного ответа.
+    if range.is_none() && meta.len() > MAX_INLINE_BYTES {
+        return plain(StatusCode::PAYLOAD_TOO_LARGE, "too large");
+    }
+
     if let Some((start, end)) = range {
         return match read_range(&canonical, start, end) {
             Ok(data) => Response::builder()
                 .status(StatusCode::PARTIAL_CONTENT)
                 .header(header::CONTENT_TYPE, mime)
                 .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .header(
                     header::CONTENT_RANGE,
                     format!("bytes {start}-{end}/{}", meta.len()),
@@ -311,6 +316,7 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime.clone())
         .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
 

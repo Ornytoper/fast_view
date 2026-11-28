@@ -55,6 +55,8 @@ pub fn media_duration(path: &Path) -> Option<f64> {
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 /// Кадры-подложки маленькие, но их много: держим отдельный лимит.
 const MAX_POSTER_BYTES: u64 = 128 * 1024 * 1024;
+/// Аудио-прокси: mp3 весит в разы меньше исходника, лимит скромнее.
+const MAX_AUDIO_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 const POSTER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Форматы, которые WebKitGTK не декодирует: их показываем PNG-копией.
 const MAX_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
@@ -64,6 +66,8 @@ const TRANSCODE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Транскодирование идёт по одному файлу за раз: при быстром листании
 /// прошлые задачи отменяются и не копят очередь.
 static TRANSCODE_LOCK: Mutex<()> = Mutex::new(());
+/// Аудио-прокси — своя очередь: длинный видео-транскод не должен мешать.
+static AUDIO_LOCK: Mutex<()> = Mutex::new(());
 /// Конвертация картинок короткая, но и её не запускаем пачкой.
 static IMAGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -71,6 +75,84 @@ static IMAGE_LOCK: Mutex<()> = Mutex::new(());
 /// поэтому всё видео, кроме уже готового MP4, проигрывается через прокси.
 pub fn needs_proxy(path: &Path) -> bool {
     fastview_core::classify::extension(path).is_some_and(|ext| ext != "mp4")
+}
+
+/// Форматы, которые webview играет нативно на всех трёх платформах
+/// (WKWebView не понимает ogg/opus, Chromium — wma и прочую экзотику).
+const NATIVE_AUDIO_EXTS: &[&str] = &["mp3", "m4a", "m4b", "aac", "wav", "flac"];
+
+/// Всё, кроме нативных форматов, играет через MP3-прокси.
+pub fn needs_audio_proxy(path: &Path) -> bool {
+    fastview_core::classify::extension(path)
+        .is_some_and(|ext| !NATIVE_AUDIO_EXTS.contains(&ext.as_str()))
+}
+
+/// MP3-прокси для аудио (кэш на диске, вытеснение старых записей).
+pub fn ensure_audio_proxy(
+    source: &Path,
+    cache_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>, String> {
+    if !needs_audio_proxy(source) || !ffmpeg_available() {
+        return Ok(None);
+    }
+    if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
+        return Ok(None);
+    }
+
+    let dir = cache_dir.join("audio");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let key = file_key(source);
+    let target = dir.join(format!("{key}.mp3"));
+    if target.exists() {
+        return Ok(Some(target));
+    }
+
+    let _guard = AUDIO_LOCK.lock().map_err(|e| e.to_string())?;
+    if target.exists() {
+        return Ok(Some(target));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+
+    let partial = dir.join(format!("{key}.part.mp3"));
+    let mut child = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(source)
+        .args(["-vn", "-c:a", "libmp3lame", "-q:a", "4"])
+        .arg(&partial)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ffmpeg: {e}"))?;
+
+    let started = Instant::now();
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            stop(&mut child);
+            let _ = fs::remove_file(&partial);
+            return Err("cancelled".into());
+        }
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) if status.success() => {
+                fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+                evict(&dir, MAX_AUDIO_CACHE_BYTES, &target);
+                return Ok(Some(target));
+            }
+            Some(status) => {
+                let _ = fs::remove_file(&partial);
+                return Err(format!("ffmpeg завершился с кодом {status}"));
+            }
+            None if started.elapsed() > TRANSCODE_TIMEOUT => {
+                stop(&mut child);
+                let _ = fs::remove_file(&partial);
+                return Err("ffmpeg не уложился в 120 секунд".into());
+            }
+            None => thread::sleep(Duration::from_millis(50)),
+        }
+    }
 }
 
 /// WebKitGTK не декодирует AVIF и TIFF — их нужно перегнать в PNG.
@@ -571,6 +653,56 @@ mod tests {
             media.path,
             "повтор берётся из кэша"
         );
+    }
+
+    #[test]
+    fn audio_proxy_targets() {
+        assert!(!needs_audio_proxy(Path::new("song.mp3")));
+        assert!(!needs_audio_proxy(Path::new("song.m4a")));
+        assert!(!needs_audio_proxy(Path::new("song.flac")));
+        // OGG не играет в WKWebView, WMA — нигде: нужен прокси.
+        assert!(needs_audio_proxy(Path::new("song.ogg")));
+        assert!(needs_audio_proxy(Path::new("song.opus")));
+        assert!(needs_audio_proxy(Path::new("song.wma")));
+        assert!(needs_audio_proxy(Path::new("song.aiff")));
+        assert!(needs_audio_proxy(Path::new("song.dsf")));
+    }
+
+    #[test]
+    fn audio_transcodes_to_mp3() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src.opus");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("sine=frequency=440:duration=1")
+            .args(["-c:a", "libopus"])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let proxy = ensure_audio_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .expect("mp3-прокси создан");
+        assert!(proxy.extension().is_some_and(|ext| ext == "mp3"));
+
+        let again = ensure_audio_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(proxy, again, "повтор берётся из кэша");
     }
 
     #[test]
