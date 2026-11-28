@@ -29,6 +29,7 @@
   let remember = $state(false);
   let mediaEl = $state<HTMLVideoElement | null>(null);
   let mediaSrc = $state<string | null>(null);
+  let mediaLoop = $state(false);
   let loadedUrl: string | null = null;
   /// Пока идёт подготовка/первый кадр — поверх видео показываем постер.
   let starting = $state(false);
@@ -53,7 +54,10 @@
 
   $effect(() => {
     const payload = mediaPayload;
-    if (payload?.video) mediaSrc = payload.url;
+    if (payload?.video) {
+      mediaSrc = payload.url;
+      mediaLoop = payload.loop === true;
+    }
   });
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
@@ -143,11 +147,14 @@
     // событиям, а не единожды.
     const tryPlay = () => {
       if (cancelled) return;
-      // Короткие арт-лупы (в играх это доли секунды) доигрывают до конца
-      // и встают на паузу — для превью их зацикливаем.
-      if (Number.isFinite(element.duration) && element.duration > 0) {
-        element.loop = element.duration < LOOP_MAX_SECONDS;
-      }
+      // Зацикливание задаёт бэкенд: короткие ролики склеиваются в более
+      // длинный прокси и помечаются как зацикленные. Если подсказки нет
+      // (старый ответ), зацикливаем по длительности.
+      element.loop =
+        mediaLoop ||
+        (Number.isFinite(element.duration) &&
+          element.duration > 0 &&
+          element.duration < LOOP_MAX_SECONDS);
       if (!autoplayVideo) return;
       element.muted = true;
       const p = element.play();

@@ -13,6 +13,44 @@ use std::{
 use crate::office::file_key;
 
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+/// Ролики короче этого порога склеиваются в более длинный прокси: иначе
+/// WebKit/GStreamer переживает «фриз» на каждой границе цикла, а у арт-лупов
+/// граница наступает каждые полсекунды-две.
+const CONCAT_THRESHOLD_SECONDS: f64 = 5.0;
+/// Целевая длительность склейки.
+const CONCAT_TARGET_SECONDS: f64 = 10.0;
+/// Зацикливаются ролики до этой длительности.
+const LOOP_THRESHOLD_SECONDS: f64 = 15.0;
+
+/// Результат подготовки прокси: путь файла для плеера и нужно ли его
+/// зацикливать.
+pub struct ProxyMedia {
+    pub path: PathBuf,
+    pub loop_hint: bool,
+}
+
+/// Длительность медиафайла через ffprobe (если он установлен).
+pub fn media_duration(path: &Path) -> Option<f64> {
+    let output = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    text.parse::<f64>().ok().filter(|duration| *duration > 0.0)
+}
 /// Крупные файлы не перекодируем: превью не должно ждать минуты.
 const MAX_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 /// Кадры-подложки маленькие, но их много: держим отдельный лимит.
@@ -110,35 +148,46 @@ pub fn ffmpeg_available() -> bool {
     })
 }
 
-pub fn transcode_args(input: &Path, output: &Path) -> Vec<String> {
-    vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-nostdin".into(),
-        "-y".into(),
-        "-i".into(),
+pub fn transcode_args(input: &Path, output: &Path, concat: bool) -> Vec<String> {
+    let mut args = vec![
+        "-hide_banner".to_string(),
+        "-loglevel".to_string(),
+        "error".to_string(),
+        "-nostdin".to_string(),
+        "-y".to_string(),
+    ];
+    if concat {
+        // Бесконечный повтор входа; длительность ограничиваем ниже,
+        // чтобы граница цикла наступала редко.
+        args.extend(["-stream_loop".to_string(), "-1".to_string()]);
+    }
+    args.extend([
+        "-i".to_string(),
         input.to_string_lossy().into_owned(),
-        "-map".into(),
-        "0:v:0".into(),
-        "-map".into(),
-        "0:a:0?".into(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "veryfast".into(),
-        "-crf".into(),
-        "23".into(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-        "-c:a".into(),
-        "aac".into(),
-        "-b:a".into(),
-        "128k".into(),
-        "-movflags".into(),
-        "+faststart".into(),
-        output.to_string_lossy().into_owned(),
-    ]
+        "-map".to_string(),
+        "0:v:0".to_string(),
+        "-map".to_string(),
+        "0:a:0?".to_string(),
+        "-c:v".to_string(),
+        "libx264".to_string(),
+        "-preset".to_string(),
+        "veryfast".to_string(),
+        "-crf".to_string(),
+        "23".to_string(),
+        "-pix_fmt".to_string(),
+        "yuv420p".to_string(),
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        "128k".to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+    ]);
+    if concat {
+        args.extend(["-t".to_string(), format!("{CONCAT_TARGET_SECONDS}")]);
+    }
+    args.push(output.to_string_lossy().into_owned());
+    args
 }
 
 /// Возвращает путь к прокси (создаёт при необходимости) или None, если
@@ -147,12 +196,32 @@ pub fn ensure_proxy(
     source: &Path,
     cache_dir: &Path,
     cancel: &AtomicBool,
-) -> Result<Option<PathBuf>, String> {
-    if !needs_proxy(source) || !ffmpeg_available() {
+) -> Result<Option<ProxyMedia>, String> {
+    if !ffmpeg_available() {
         return Ok(None);
     }
     if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
         return Ok(None);
+    }
+
+    let duration = media_duration(source);
+    // Зацикливаются короткие ролики; самые короткие (< 5 с) перед этим
+    // склеиваются в ~10-секундный прокси, чтобы граница цикла наступала
+    // редко.
+    let loop_hint = duration
+        .map(|d| d < LOOP_THRESHOLD_SECONDS)
+        .unwrap_or(false);
+    let concat = loop_hint
+        && duration
+            .map(|d| d < CONCAT_THRESHOLD_SECONDS)
+            .unwrap_or(false);
+
+    if !needs_proxy(source) {
+        // Формат WebKit plays напрямую (mp4) — прокси не нужен.
+        return Ok(Some(ProxyMedia {
+            path: source.to_path_buf(),
+            loop_hint,
+        }));
     }
 
     let dir = cache_dir.join("video");
@@ -160,12 +229,18 @@ pub fn ensure_proxy(
     let key = file_key(source);
     let target = dir.join(format!("{key}.mp4"));
     if target.exists() {
-        return Ok(Some(target));
+        return Ok(Some(ProxyMedia {
+            path: target,
+            loop_hint,
+        }));
     }
 
     let _guard = TRANSCODE_LOCK.lock().map_err(|e| e.to_string())?;
     if target.exists() {
-        return Ok(Some(target));
+        return Ok(Some(ProxyMedia {
+            path: target,
+            loop_hint,
+        }));
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
@@ -173,7 +248,7 @@ pub fn ensure_proxy(
 
     let partial = dir.join(format!("{key}.part.mp4"));
     let mut child = Command::new("ffmpeg")
-        .args(transcode_args(source, &partial))
+        .args(transcode_args(source, &partial, concat))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -191,7 +266,10 @@ pub fn ensure_proxy(
             Some(status) if status.success() => {
                 fs::rename(&partial, &target).map_err(|e| e.to_string())?;
                 evict(&dir, MAX_CACHE_BYTES, &target);
-                return Ok(Some(target));
+                return Ok(Some(ProxyMedia {
+                    path: target,
+                    loop_hint,
+                }));
             }
             Some(status) => {
                 let _ = fs::remove_file(&partial);
@@ -338,7 +416,7 @@ mod tests {
 
     #[test]
     fn transcode_targets_h264_with_faststart() {
-        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4")).join(" ");
+        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4"), false).join(" ");
         assert!(args.contains("-c:v libx264"));
         assert!(args.contains("-pix_fmt yuv420p"));
         assert!(args.contains("+faststart"));
@@ -451,6 +529,51 @@ mod tests {
     }
 
     #[test]
+    fn short_source_is_concatenated_for_smooth_looping() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("loop.webm");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=320x240:rate=12:duration=2")
+            .args(["-c:v", "libvpx-vp9", "-b:v", "200k"])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let media = ensure_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .expect("прокси создан");
+        assert!(media.loop_hint, "короткий ролик зацикливается");
+        let duration = media_duration(&media.path).expect("длительность прокси");
+        assert!(
+            duration >= 9.0,
+            "склейка должна дать ~10 с, получено {duration}"
+        );
+        assert_eq!(
+            ensure_proxy(&source, tmp.path(), &cancel)
+                .unwrap()
+                .unwrap()
+                .path,
+            media.path,
+            "повтор берётся из кэша"
+        );
+    }
+
+    #[test]
     fn real_transcode_produces_playable_mp4() {
         if !ffmpeg_available() {
             return;
@@ -476,12 +599,12 @@ mod tests {
         }
 
         let cancel = AtomicBool::new(false);
-        let proxy = ensure_proxy(&source, tmp.path(), &cancel)
+        let media = ensure_proxy(&source, tmp.path(), &cancel)
             .unwrap()
             .expect("прокси создан");
-        assert!(fs::metadata(&proxy).unwrap().len() > 0);
+        assert!(fs::metadata(&media.path).unwrap().len() > 0);
 
         let again = ensure_proxy(&source, tmp.path(), &cancel).unwrap().unwrap();
-        assert_eq!(proxy, again, "повтор берётся из кэша");
+        assert_eq!(media.path, again.path, "повтор берётся из кэша");
     }
 }

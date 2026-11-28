@@ -140,6 +140,9 @@ pub enum PreviewPayload {
         mime: String,
         size: u64,
         video: bool,
+        /// Зацикливать ролик (короткие арт-лупы).
+        #[serde(rename = "loop")]
+        loop_hint: bool,
     },
     Pdf {
         pages: Vec<String>,
@@ -245,14 +248,14 @@ async fn finish_media(
     .await
     .map_err(|e| e.to_string())?;
 
-    let target = match proxy {
+    let (target, loop_hint) = match proxy {
         Err(error) if error == "cancelled" => return Err(error),
         Err(error) => {
             crate::debug_log(&format!("proxy failed, playing source: {error}"));
-            source.to_path_buf()
+            (source.to_path_buf(), false)
         }
-        Ok(Some(path)) => path,
-        Ok(None) => source.to_path_buf(),
+        Ok(Some(media)) => (media.path, media.loop_hint),
+        Ok(None) => (source.to_path_buf(), false),
     };
 
     Ok(PreviewPayload::Media {
@@ -260,6 +263,7 @@ async fn finish_media(
         mime,
         size,
         video: true,
+        loop_hint,
     })
 }
 
@@ -435,6 +439,7 @@ fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> Previ
                 mime,
                 size,
                 video,
+                loop_hint: false,
             }
         }
         RenderedPreview::Pdf {

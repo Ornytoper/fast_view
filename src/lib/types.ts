@@ -80,6 +80,8 @@ export type MediaPreview = {
   mime: string;
   size: number;
   video: boolean;
+  /** Зацикливать ролик (короткие арт-лупы). */
+  loop: boolean;
 };
 
 export type PdfPreview = {
