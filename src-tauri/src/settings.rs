@@ -20,6 +20,8 @@ pub struct Settings {
     pub icon_size: u32,
     pub last_extract_dir: String,
     pub hover_autoplay: bool,
+    /// Последняя открытая папка: приложение стартует с неё.
+    pub last_dir: String,
 }
 
 impl Default for Settings {
@@ -32,6 +34,7 @@ impl Default for Settings {
             icon_size: 20,
             last_extract_dir: String::new(),
             hover_autoplay: true,
+            last_dir: String::new(),
         }
     }
 }
@@ -101,6 +104,7 @@ mod tests {
             icon_size: 48,
             last_extract_dir: "/tmp/out".into(),
             hover_autoplay: false,
+            last_dir: "/tmp/in".into(),
         };
         settings.save_to(&path).unwrap();
 
@@ -125,6 +129,7 @@ mod tests {
             icon_size: 500,
             last_extract_dir: String::new(),
             hover_autoplay: true,
+            last_dir: String::new(),
         }
         .normalized();
 

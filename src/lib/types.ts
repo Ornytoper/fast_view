@@ -121,6 +121,7 @@ export type Settings = {
   iconSize: number;
   lastExtractDir: string;
   hoverAutoplay: boolean;
+  lastDir?: string;
 };
 
 export type ExtractResult = {

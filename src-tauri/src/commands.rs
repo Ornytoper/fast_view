@@ -33,41 +33,50 @@ pub struct Bootstrap {
 }
 
 /// Стартовое состояние: `--preview <file>`, путь из argv, `FASTVIEW_DIR` или `$HOME`.
+/// Выбор стартовой папки: аргумент командной строки важнее
+/// `FASTVIEW_DIR`, тот — важнее последней открытой папки, а она —
+/// важнее домашнего каталога. Несуществующие пути пропускаются.
+fn choose_initial_dir(
+    request: Option<&cli::OpenRequest>,
+    fastview_dir: Option<PathBuf>,
+    last_dir: Option<String>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if let Some(dir) = request.and_then(|request| request.dir()) {
+        return Some(dir);
+    }
+    fastview_dir
+        .filter(|path| path.is_dir())
+        .or_else(|| last_dir.map(PathBuf::from).filter(|path| path.is_dir()))
+        .or_else(|| home.filter(|path| path.is_dir()))
+}
+
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let args: Vec<String> = std::env::args().collect();
+    let request = cli::parse_target(&args);
 
-    if let Some(request) = cli::parse_target(&args)
-        && let Some(dir) = request.dir()
-    {
-        let dir = state.allow(&dir);
-        return Ok(Bootstrap {
-            dir: dir.to_string_lossy().into_owned(),
-            file: if request.is_dir {
-                None
-            } else {
-                Some(request.path)
-            },
-            open_preview: request.open_preview,
-        });
-    }
+    let fastview_dir = std::env::var("FASTVIEW_DIR").ok().map(PathBuf::from);
+    let last_dir = Settings::load().last_dir;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
 
-    let dir = std::env::var("FASTVIEW_DIR")
-        .ok()
-        .map(PathBuf::from)
-        .filter(|path| path.is_dir())
-        .or_else(|| std::env::var("HOME").ok().map(PathBuf::from))
-        .filter(|path| path.is_dir())
+    let dir = choose_initial_dir(request.as_ref(), fastview_dir, Some(last_dir), home)
         .ok_or_else(|| "cannot determine initial directory".to_string())?;
-
+    crate::debug_log(&format!("bootstrap dir={}", dir.display()));
     let dir = state.allow(&dir);
+
     Ok(Bootstrap {
         dir: dir.to_string_lossy().into_owned(),
-        file: None,
-        open_preview: false,
+        file: request
+            .as_ref()
+            .filter(|request| !request.is_dir)
+            .map(|request| request.path.clone()),
+        open_preview: request
+            .as_ref()
+            .map(|request| request.open_preview)
+            .unwrap_or(false),
     })
 }
-
 /// Читает папку в фоновом потоке и ставит её под наблюдение.
 #[tauri::command]
 pub async fn list_dir(
@@ -862,7 +871,74 @@ pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_recursive, is_prefetchable, sanitize_name, unique_dir, unique_target};
+    use super::{
+        choose_initial_dir, cli, copy_recursive, is_prefetchable, sanitize_name, unique_dir,
+        unique_target,
+    };
+
+    #[test]
+    fn initial_dir_priority() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fastview = tmp.path().join("fv");
+        let last = tmp.path().join("last");
+        let home = tmp.path().join("home");
+        for path in [&fastview, &last, &home] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+
+        let file_request = cli::OpenRequest {
+            path: tmp.path().join("a.txt").to_string_lossy().into_owned(),
+            open_preview: true,
+            is_dir: false,
+        };
+
+        // Аргумент CLI выигрывает у всех.
+        assert_eq!(
+            choose_initial_dir(
+                Some(&file_request),
+                Some(fastview.clone()),
+                Some(last.to_string_lossy().into_owned()),
+                Some(home.clone()),
+            ),
+            Some(tmp.path().join("a.txt").parent().unwrap().to_path_buf())
+        );
+
+        // FASTVIEW_DIR важнее последней папки.
+        assert_eq!(
+            choose_initial_dir(
+                None,
+                Some(fastview.clone()),
+                Some(last.to_string_lossy().into_owned()),
+                Some(home.clone()),
+            ),
+            Some(fastview.clone())
+        );
+
+        // Затем идёт последняя открытая папка.
+        assert_eq!(
+            choose_initial_dir(
+                None,
+                None,
+                Some(last.to_string_lossy().into_owned()),
+                Some(home.clone())
+            ),
+            Some(last.clone())
+        );
+
+        // Несуществующая последняя папка пропускается.
+        assert_eq!(
+            choose_initial_dir(
+                None,
+                None,
+                Some(tmp.path().join("nope").to_string_lossy().into_owned()),
+                Some(home.clone()),
+            ),
+            Some(home.clone())
+        );
+
+        // Ничего нет — старт невозможен.
+        assert_eq!(choose_initial_dir(None, None, None, None), None);
+    }
 
     #[test]
     fn prefetchable_is_light_formats_only() {

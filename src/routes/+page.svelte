@@ -218,6 +218,7 @@
         iconSize,
         lastExtractDir,
         hoverAutoplay,
+        lastDir: dir,
       }).catch(() => {});
     }, 200);
   }
@@ -247,6 +248,8 @@
       if (id !== dirRequestId) return;
       entries = list;
       dir = path;
+      // Запоминаем последнюю папку: приложение стартует с неё.
+      persistSettings();
       if (historyMode === "push") pushHistory(path);
       const view = visible(list);
       // Возврат в родительскую папку (Backspace, ↑, хлебные крошки, история):
