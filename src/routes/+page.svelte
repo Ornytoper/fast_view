@@ -818,9 +818,13 @@
   }
 
   function openExtractedResult() {
-    if (dialog?.kind === "extract" && dialog.result) {
-      void openExternal(dialog.result.dest);
-    }
+    if (dialog?.kind !== "extract" || !dialog.result) return;
+    // Открываем распакованную папку внутри fastview, а не во внешнем
+    // файловом менеджере. Папка уже в списке разрешённых корней
+    // (extract_archive добавляет её).
+    const dest = dialog.result.dest;
+    dialog = null;
+    void loadDir(dest);
   }
 
   function openRenameDialog(entry: Entry) {
