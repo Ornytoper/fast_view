@@ -1147,7 +1147,13 @@
         break;
       case "Backspace":
         event.preventDefault();
-        goUp();
+        // Cmd+Delete (macOS) / Ctrl+Backspace: удалить выделенное, как в
+        // Finder. На клавиатурах Mac Delete — это Backspace по коду.
+        if ((event.metaKey || event.ctrlKey) && selectedEntries.length) {
+          openDeleteDialog(selectedEntries);
+        } else {
+          goUp();
+        }
         break;
       case "Enter":
         if (current) {

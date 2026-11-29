@@ -118,7 +118,7 @@
     <button
       type="button"
       role="menuitem"
-      onclick={() => run(() => ondelete(selectedEntries))}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Del</kbd></button
+      onclick={() => run(() => ondelete(selectedEntries))}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>{MOD === "Cmd" ? `${MOD}+Del` : "Del"}</kbd></button
     >
   {/if}
   <div class="menu-sep"></div>
