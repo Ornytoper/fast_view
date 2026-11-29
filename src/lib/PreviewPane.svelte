@@ -32,6 +32,15 @@
   let mediaSrc = $state<string | null>(null);
   let mediaLoop = $state(false);
   let loadedUrl: string | null = null;
+  /// Элемент, на который указывает loadedUrl: после {#key}-пересоздания
+  /// <video> тот же URL нужно ставить в новый элемент заново.
+  let loadedElement: HTMLVideoElement | null = null;
+  /// На WKWebView элемент <video> нельзя надёжно «переливать» тем же
+  /// элементом: после замены src слой видео может остаться в старом
+  /// размере (кадр рисуется в углу чёрного прямоугольника). На macOS
+  /// источник меняем через пересоздание элемента ({#key}).
+  const MAC_WEBVIEW = /Macintosh/.test(navigator.userAgent);
+  let mediaEpoch = $state(0);
   /// Пока идёт подготовка/первый кадр — поверх видео показываем постер.
   let starting = $state(false);
   let starterTimer: ReturnType<typeof setTimeout> | null = null;
@@ -56,6 +65,11 @@
   $effect(() => {
     const payload = mediaPayload;
     if (payload?.video) {
+      if (payload.url !== mediaSrc && MAC_WEBVIEW) {
+        // Новый элемент <video>: WKWebView не переживает повторный
+        // load() того же элемента без потери масштаба слоя.
+        mediaEpoch += 1;
+      }
       mediaSrc = payload.url;
       mediaLoop = payload.loop === true;
     }
@@ -88,8 +102,8 @@
 
     if (!url) return;
 
-    // Тот же файл — просто продолжаем играть.
-    if (loadedUrl === url) {
+    // Тот же файл и тот же элемент — просто продолжаем играть.
+    if (loadedUrl === url && loadedElement === element) {
       starting = false;
       element.muted = autoplayVideo;
       if (autoplayVideo && element.paused) {
@@ -103,6 +117,7 @@
     // пайплайн, 2) ждём 300 мс, 3) загружаем и запускаем новый.
     let cancelled = false;
     loadedUrl = url;
+    loadedElement = element;
     starting = true;
     if (starterTimer) clearTimeout(starterTimer);
     // Страховка: не держим постер поверх контролов, если играть так и не начали.
@@ -130,8 +145,14 @@
         if (frozenChecks >= 2 && attempts < 3) {
           attempts += 1;
           void debugLog(`loop stalled, reload #${attempts} url=${url}`);
-          element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
-          element.load();
+          if (MAC_WEBVIEW) {
+            // Повторный load() того же элемента на WKWebView может
+            // оставить слой видео в неправильном размере — пересоздаём.
+            mediaEpoch += 1;
+          } else {
+            element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
+            element.load();
+          }
           lastTime = -1;
           frozenChecks = 0;
           return;
@@ -267,6 +288,7 @@
   <div class="body" bind:this={bodyEl}>
     <div class="media-holder" class:hidden={showingOther}>
       <div class="media-frame">
+      {#key mediaEpoch}
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
           class="media-video"
@@ -276,6 +298,7 @@
           muted={autoplayVideo}
           playsinline
         ></video>
+      {/key}
         {#if preparing && (poster || videoActive)}
           <div class="media-overlay">
             {#if poster}
