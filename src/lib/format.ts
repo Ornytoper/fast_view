@@ -27,7 +27,20 @@ export function formatDate(ms: number | null, locale = "ru-RU"): string {
   return formatter(locale).format(new Date(ms));
 }
 
+/**
+ * Родительский каталог. Понимает Windows-пути, включая verbatim-форму
+ * `\\?\D:\…` (её отдаёт canonicalize в Rust): корень диска — `D:\`,
+ * выше которого родителя нет.
+ */
 export function parentDir(path: string): string {
+  const winRoot = /^(\\\\\?\\[A-Za-z]:\\|[A-Za-z]:\\)/.exec(path);
+  if (winRoot) {
+    const root = winRoot[0];
+    const rest = path.slice(root.length);
+    if (!rest) return path;
+    const cut = rest.lastIndexOf("\\");
+    return cut < 0 ? root : root + rest.slice(0, cut);
+  }
   const cut = path.lastIndexOf("/");
   if (cut <= 0) return "/";
   return path.slice(0, cut);

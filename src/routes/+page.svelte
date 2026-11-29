@@ -232,6 +232,24 @@
 
   type HistoryMode = "push" | "restore";
 
+  /**
+   * Стартовая папка: засеивает историю цепочкой предков, чтобы кнопка
+   * «Назад» с запомненной папки доходила до корня диска (`D:\`).
+   */
+  function seedHistory(path: string) {
+    const chain: string[] = [];
+    let current = path;
+    for (;;) {
+      const parent = parentDir(current);
+      if (!parent || parent === current) break;
+      chain.unshift(parent);
+      current = parent;
+    }
+    history = chain;
+    // loadDir добавит сам путь поверх цепочки.
+    historyIndex = chain.length - 1;
+  }
+
   function pushHistory(path: string) {
     if (historyIndex >= 0 && history[historyIndex] === path) return;
     history = history.slice(0, historyIndex + 1);
@@ -554,9 +572,11 @@
   }
 
   function goUp() {
-    // В корне диска выше подниматься некуда (на Windows это `C:`).
-    if (!dir || dir === "/" || /^[A-Za-z]:[\\/]*$/.test(dir)) return;
-    void loadDir(parentDir(dir));
+    // parentDir возвращает тот же путь на корне: `/` и диск Windows (`D:`).
+    if (!dir) return;
+    const parent = parentDir(dir);
+    if (parent === dir) return;
+    void loadDir(parent);
   }
 
   function goBack() {
@@ -1273,6 +1293,8 @@
           getSettings().catch(() => null),
         ]);
         if (config) applySettings(config);
+        // Предки стартовой папки в истории: «Назад» поднимается до корня.
+        seedHistory(initial.dir);
         await loadDir(initial.dir, initial.file ?? undefined, initial.openPreview);
       } catch (e) {
         listError = String(e);

@@ -11,15 +11,29 @@
 
   type Crumb = { name: string; path: string };
 
-  const crumbs = $derived.by<Crumb[]>(() => {
+  const model = $derived.by(() => {
+    // Windows-путь, включая verbatim-форму `\\?\D:\…` из canonicalize.
+    const winRoot = /^(\\\\\?\\[A-Za-z]:\\|[A-Za-z]:\\)/.exec(dir);
+    if (winRoot) {
+      const root = winRoot[0];
+      const result: Crumb[] = [
+        { name: root.replace(/^\\\\\?\\/, ""), path: root },
+      ];
+      let acc = root;
+      for (const part of dir.slice(root.length).split("\\").filter(Boolean)) {
+        acc += `${part}\\`;
+        result.push({ name: part, path: acc });
+      }
+      return { posixRoot: false, crumbs: result };
+    }
     const parts = dir.split("/").filter(Boolean);
-    const result: Crumb[] = [];
+    const crumbs: Crumb[] = [];
     let acc = "";
     for (const part of parts) {
       acc += `/${part}`;
-      result.push({ name: part, path: acc });
+      crumbs.push({ name: part, path: acc });
     }
-    return result;
+    return { posixRoot: true, crumbs };
   });
 
   function go(event: MouseEvent, path: string) {
@@ -29,8 +43,10 @@
 </script>
 
 <nav class="breadcrumbs" aria-label={$t("path")}>
-  <button class="crumb" title="/" onclick={(event) => go(event, "/")}>/</button>
-  {#each crumbs as crumb (crumb.path)}
+  {#if model.posixRoot}
+    <button class="crumb" title="/" onclick={(event) => go(event, "/")}>/</button>
+  {/if}
+  {#each model.crumbs as crumb (crumb.path)}
     <span class="sep">›</span>
     <button class="crumb" title={crumb.path} onclick={(event) => go(event, crumb.path)}>
       {crumb.name}
