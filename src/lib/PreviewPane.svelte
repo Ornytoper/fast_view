@@ -105,7 +105,7 @@
     // Тот же файл и тот же элемент — просто продолжаем играть.
     if (loadedUrl === url && loadedElement === element) {
       starting = false;
-      element.muted = autoplayVideo;
+      element.muted = MAC_WEBVIEW ? false : autoplayVideo;
       if (autoplayVideo && element.paused) {
         const p = element.play();
         if (p) p.catch(() => {});
@@ -178,9 +178,20 @@
           element.duration > 0 &&
           element.duration < LOOP_MAX_SECONDS);
       if (!autoplayVideo) return;
-      element.muted = true;
+      // Linux/GStreamer: беззвучный автоплей иначе не стартует.
+      // macOS WKWebView и WebView2 играют со звуком в контексте действия
+      // пользователя (Space/клик) — пробуем сразу с ним, при отказе
+      // откатываемся на mute.
+      element.muted = !MAC_WEBVIEW;
       const p = element.play();
-      if (p) p.catch(() => {});
+      if (p) {
+        p.catch(() => {
+          if (!MAC_WEBVIEW) return;
+          element.muted = true;
+          const retry = element.play();
+          if (retry) retry.catch(() => {});
+        });
+      }
     };
 
     // Самопроизвольная пауза в начале (смена webm при автоплее) —
@@ -194,7 +205,7 @@
     };
 
     const startPipeline = (source: string) => {
-      element.muted = autoplayVideo;
+      element.muted = MAC_WEBVIEW ? false : autoplayVideo;
       element.src = source;
       element.load();
 
@@ -244,7 +255,9 @@
     if (!element) return;
     const onPlaying = () => {
       starting = false;
-      void debugLog(`video playing t=${element.currentTime.toFixed(2)} ready=${element.readyState}`);
+      void debugLog(
+        `video playing t=${element.currentTime.toFixed(2)} muted=${element.muted} ready=${element.readyState}`,
+      );
     };
     const onPause = () => void debugLog(`video pause t=${element.currentTime.toFixed(2)} ended=${element.ended}`);
 
@@ -295,7 +308,7 @@
           bind:this={mediaEl}
           controls
           preload="metadata"
-          muted={autoplayVideo}
+          muted={MAC_WEBVIEW ? false : autoplayVideo}
           playsinline
         ></video>
       {/key}
