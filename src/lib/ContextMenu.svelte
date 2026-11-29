@@ -20,7 +20,8 @@
     selectedEntries,
   }: {
     menu: { index: number; x: number; y: number };
-    entry: Entry;
+    /// null — меню по пустому месту: только вставка и новая папка.
+    entry: Entry | null;
     selectionCount: number;
     clipboard: { paths: string[]; cut: boolean } | null;
     onclose: () => void;
@@ -36,9 +37,13 @@
     selectedEntries: Entry[];
   } = $props();
 
+  /// На macOS модификатор — Cmd.
+  const MOD = /Macintosh/.test(navigator.userAgent) ? "Cmd" : "Ctrl";
+
   /// Закрытие меню сбрасывает `entry` (родитель снимает компонент), поэтому
   /// действие получает запомненную ссылку, а не реактивный проп.
   function run(action: (entry: Entry) => void) {
+    if (!entry) return;
     const target = entry;
     onclose();
     action(target);
@@ -61,21 +66,21 @@
   }}
 ></button>
 <div class="context-menu" role="menu" style={`left: ${menu.x}px; top: ${menu.y}px`}>
-  {#if entry.isDir && selectionCount <= 1}
+  {#if entry?.isDir && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"
       onclick={() => run(onopen)}>{$t("open")}</button
     >
   {/if}
-  {#if entry.ext === "rpa" && selectionCount <= 1}
+  {#if entry?.ext === "rpa" && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"
       onclick={() => run(onextract)}>{$t("extract")}</button
     >
   {/if}
-  {#if !entry.isDir && selectionCount <= 1}
+  {#if entry && !entry.isDir && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"
@@ -83,40 +88,44 @@
     >
   {/if}
   <div class="menu-sep"></div>
-  {#if selectionCount <= 1}
+  {#if entry && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"
       onclick={() => run(onrename)}>{$t("rename")} <kbd>F2</kbd></button
     >
   {/if}
-  <button
-    type="button"
-    role="menuitem"
-    onclick={() => runAll(oncopy)}>{$t("copy")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+C</kbd></button
-  >
-  <button
-    type="button"
-    role="menuitem"
-    onclick={() => runAll(oncut)}>{$t("cut")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Ctrl+X</kbd></button
-  >
+  {#if entry}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => runAll(oncopy)}>{$t("copy")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>{MOD}+C</kbd></button
+    >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => runAll(oncut)}>{$t("cut")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>{MOD}+X</kbd></button
+    >
+  {/if}
   {#if clipboard}
     <button
       type="button"
       role="menuitem"
-      onclick={() => runAll(onpaste)}>{$t("paste")} <kbd>Ctrl+V</kbd></button
+      onclick={() => runAll(onpaste)}>{$t("paste")} <kbd>{MOD}+V</kbd></button
     >
   {/if}
-  <button
-    type="button"
-    role="menuitem"
-    onclick={() => run(() => ondelete(selectedEntries))}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Del</kbd></button
-  >
+  {#if entry}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => run(() => ondelete(selectedEntries))}>{$t("delete")} {selectionCount > 1 ? `(${selectionCount})` : ""} <kbd>Del</kbd></button
+    >
+  {/if}
   <div class="menu-sep"></div>
   <button
     type="button"
     role="menuitem"
     onclick={() => onnewFolder()}
-    >{$t("newFolder")} <kbd>Ctrl+Shift+N</kbd></button
+    >{$t("newFolder")} <kbd>{MOD}+Shift+N</kbd></button
   >
 </div>

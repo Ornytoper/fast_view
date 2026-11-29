@@ -790,6 +790,7 @@ pub fn rename_path(
 #[tauri::command]
 pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
     let mut errors = Vec::new();
+    let mut targets: Vec<PathBuf> = Vec::new();
     for raw in paths {
         let source = match allowed_path(&state, Path::new(&raw)) {
             Ok(path) => path,
@@ -805,9 +806,15 @@ pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(),
             ));
             continue;
         }
-        if let Err(error) = trash::delete(&source) {
-            errors.push(format!("{}: {error}", source.display()));
-        }
+        targets.push(source);
+    }
+
+    // Один пакетный вызов: на macOS каждый `trash::delete` — это отдельный
+    // osascript к Finder со своим звуком удаления, поэтому за выделение
+    // из N объектов звук играет N раз. `delete_all` отправляет всё одним
+    // батчем — один звук на всех платформах.
+    if let Err(error) = trash::delete_all(&targets) {
+        errors.push(error.to_string());
     }
 
     if errors.is_empty() {

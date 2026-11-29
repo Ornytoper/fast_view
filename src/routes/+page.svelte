@@ -179,7 +179,9 @@
     return current ? [current] : [];
   });
   const previewOpen = $derived(preview.status !== "closed");
-  const menuEntry = $derived(menu ? filtered[menu.index] : undefined);
+  const menuEntry = $derived(
+    menu && menu.index >= 0 ? filtered[menu.index] : undefined,
+  );
   const extractPercent = $derived.by(() => {
     const progress = extractProgress;
     if (!progress || progress.total_bytes <= 0) return null;
@@ -706,6 +708,21 @@
     };
   }
 
+  /// Правый клик по пустому месту: своё меню (вставка, новая папка) вместо
+  /// нативного «Reload» от webview. В полях ввода нативное меню оставляем —
+  /// там работают копирование/вставка текста. Правый клик по строке уже
+  /// обработан (defaultPrevented) — не мешаем.
+  function onAppContextMenu(event: MouseEvent) {
+    if (event.defaultPrevented || isInteractive(event.target)) return;
+    if (!dir) return;
+    event.preventDefault();
+    menu = {
+      index: -1,
+      x: Math.min(event.clientX, window.innerWidth - 250),
+      y: Math.min(event.clientY, window.innerHeight - 180),
+    };
+  }
+
   function openExtractDialog(entry: Entry) {
     menu = null;
     dialogError = null;
@@ -967,9 +984,26 @@
     );
   }
 
+  /// Вставка текста в поле из пункта меню: клик по нативному меню — не
+  /// жест для webview, поэтому execCommand('paste') и Clipboard API могут
+  /// быть отклонены. Пробуем оба пути, иначе — подсказка.
+  async function pasteIntoInput(input: HTMLInputElement) {
+    if (document.execCommand("paste")) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) {
+        const start = input.selectionStart ?? input.value.length;
+        const end = input.selectionEnd ?? input.value.length;
+        input.value = input.value.slice(0, start) + text + input.value.slice(end);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } catch {
+      showNotice($t("pasteShortcutHint"));
+    }
+  }
+
   function onKeydown(event: KeyboardEvent) {
     if (isInteractive(event.target)) return;
-
     if (dialog || menu) {
       if (event.code === "Escape") {
         event.preventDefault();
@@ -1153,6 +1187,37 @@
       }, 200);
     });
 
+    // Пункты Edit-меню macOS (клик мышью): клавиатура обрабатывается
+    // native-механизмами webview и нашим keydown, меню — здесь.
+    const unlistenMenu = listen<string>("app-menu", (event) => {
+      const active = document.activeElement;
+      if (isInteractive(active)) {
+        // Фокус в поле ввода: эмулируем нативные текстовые команды.
+        if (event.payload === "copy" || event.payload === "cut") {
+          document.execCommand(event.payload);
+        } else if (event.payload === "selectAll" && active instanceof HTMLInputElement) {
+          active.select();
+        } else if (event.payload === "paste" && active instanceof HTMLInputElement) {
+          void pasteIntoInput(active);
+        }
+        return;
+      }
+      switch (event.payload) {
+        case "copy":
+          copySelection(false);
+          break;
+        case "cut":
+          copySelection(true);
+          break;
+        case "paste":
+          void pasteClipboard();
+          break;
+        case "selectAll":
+          selectAll();
+          break;
+      }
+    });
+
     const unlistenDrop = getCurrentWebview().onDragDropEvent((event) => {
       if (event.payload.type !== "drop") return;
       const path = event.payload.paths[0];
@@ -1191,12 +1256,13 @@
       void unlistenClose.then((off) => off());
       void unlistenExtract.then((off) => off());
       void unlistenDir.then((off) => off());
+      void unlistenMenu.then((off) => off());
       void unlistenDrop.then((off) => off());
     };
   });
 </script>
 
-<svelte:window onkeydown={onKeydown} onmouseup={onMouseUp} />
+<svelte:window onkeydown={onKeydown} onmouseup={onMouseUp} oncontextmenu={onAppContextMenu} />
 
 <div class="shell">
   <div class="app" class:with-preview={previewOpen}>
@@ -1367,10 +1433,10 @@
 
 </div>
 
-{#if menu && menuEntry}
+{#if menu}
   <ContextMenu
     {menu}
-    entry={menuEntry}
+    entry={menuEntry ?? null}
     {selectionCount}
     {clipboard}
     {selectedEntries}

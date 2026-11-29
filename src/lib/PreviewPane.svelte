@@ -78,6 +78,54 @@
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
   const LOOP_MAX_SECONDS = 15;
 
+  /// Перемотка видео стрелками ←/→ (±5 с, как в видеоплеерах). Обработчик
+  /// в фазе захвата: срабатывает раньше глобального keydown списка файлов
+  /// и гасит событие, чтобы стрелки не переключали файлы.
+  const SEEK_SECONDS = 5;
+  let seekHint = $state<string | null>(null);
+  let seekHintTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function isModalOpen(): boolean {
+    return document.querySelector(".modal-backdrop, .menu-backdrop") !== null;
+  }
+
+  function isTextInput(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLElement &&
+      target.closest("button, input, textarea, select, [contenteditable]") !== null
+    );
+  }
+
+  function seekVideo(delta: number) {
+    const element = mediaEl;
+    if (!element || !Number.isFinite(element.duration)) return;
+    element.currentTime = Math.min(
+      Math.max(element.currentTime + delta, 0),
+      element.duration,
+    );
+    seekHint = `${delta > 0 ? "+" : "−"}${SEEK_SECONDS} s`;
+    if (seekHintTimer) clearTimeout(seekHintTimer);
+    seekHintTimer = setTimeout(() => {
+      seekHintTimer = null;
+      seekHint = null;
+    }, 700);
+  }
+
+  $effect(() => {
+    if (!videoActive || !visible) return;
+
+    const onSeekKey = (event: KeyboardEvent) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (isModalOpen() || isTextInput(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      seekVideo(event.key === "ArrowRight" ? SEEK_SECONDS : -SEEK_SECONDS);
+    };
+    window.addEventListener("keydown", onSeekKey, true);
+    return () => window.removeEventListener("keydown", onSeekKey, true);
+  });
+
   const fontUrl = $derived(
     view.status === "open" && view.payload.kind === "font" ? view.payload.url : null,
   );
@@ -241,6 +289,7 @@
       clearTimeout(releaseTimer);
       if (watchdog) clearTimeout(watchdog);
       if (starterTimer) clearTimeout(starterTimer);
+      if (seekHintTimer) clearTimeout(seekHintTimer);
       // Снимаем обработчики, чтобы не копились между сменами файлов.
       element.removeEventListener("canplay", tryPlay);
       element.removeEventListener("loadeddata", tryPlay);
@@ -259,13 +308,21 @@
         `video playing t=${element.currentTime.toFixed(2)} muted=${element.muted} ready=${element.readyState}`,
       );
     };
-    const onPause = () => void debugLog(`video pause t=${element.currentTime.toFixed(2)} ended=${element.ended}`);
+    const onSeeked = () => {
+      void debugLog(`video seeked t=${element.currentTime.toFixed(2)}`);
+    };
+    const onPause = () =>
+      void debugLog(
+        `video pause t=${element.currentTime.toFixed(2)} ended=${element.ended}`,
+      );
 
     element.addEventListener("playing", onPlaying);
     element.addEventListener("pause", onPause);
+    element.addEventListener("seeked", onSeeked);
     return () => {
       element.removeEventListener("playing", onPlaying);
       element.removeEventListener("pause", onPause);
+      element.removeEventListener("seeked", onSeeked);
     };
   });
 
@@ -312,6 +369,9 @@
           playsinline
         ></video>
       {/key}
+      {#if seekHint}
+        <div class="seek-hint" aria-hidden="true">{seekHint}</div>
+      {/if}
         {#if preparing && (poster || videoActive)}
           <div class="media-overlay">
             {#if poster}

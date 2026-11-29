@@ -42,6 +42,99 @@ pub fn debug_log(line: &str) {
     );
 }
 
+/// Меню macOS без перехвата Cmd+C/X/V/A.
+///
+/// Дефолтное меню Tauri содержит Edit с предопределёнными пунктами
+/// (Cut/Copy/Paste/Select All), чьи key equivalents обрабатываются до
+/// webview — до обработчиков клавиатуры приложения нажатия не доходят,
+/// и вставка скопированных файлов не работает. Здесь Cut/Copy/Paste/
+/// Select All — свои пункты без ускорителей: клавиатура уходит прямо в
+/// webview (в полях ввода её обрабатывает сам WKWebView, в списке файлов —
+/// наш keydown), а клик по пункту меню форвардится во фронтенд событием.
+#[cfg(target_os = "macos")]
+fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
+
+    let app_menu = SubmenuBuilder::new(app, "fastview")
+        .about(None)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .separator()
+        .quit()
+        .build()?;
+
+    let edit_menu = SubmenuBuilder::new(app, "Edit")
+        // Undo/Redo не конфликтуют с обработчиками приложения.
+        .undo()
+        .redo()
+        .separator()
+        .item(&MenuItem::with_id(
+            app,
+            "edit-cut",
+            "Cut",
+            true,
+            None::<&str>,
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "edit-copy",
+            "Copy",
+            true,
+            None::<&str>,
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "edit-paste",
+            "Paste",
+            true,
+            None::<&str>,
+        )?)
+        .item(&MenuItem::with_id(
+            app,
+            "edit-select-all",
+            "Select All",
+            true,
+            None::<&str>,
+        )?)
+        .build()?;
+
+    let view_menu = SubmenuBuilder::new(app, "View").fullscreen().build()?;
+    let window_menu = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .maximize()
+        .separator()
+        .close_window()
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&edit_menu)
+        .item(&view_menu)
+        .item(&window_menu)
+        .build()?;
+
+    app.on_menu_event(move |app, event| {
+        let action = match event.id().as_ref() {
+            "edit-cut" => Some("cut"),
+            "edit-copy" => Some("copy"),
+            "edit-paste" => Some("paste"),
+            "edit-select-all" => Some("selectAll"),
+            _ => None,
+        };
+        if let Some(action) = action
+            && let Some(window) = app.get_webview_window("main")
+        {
+            let _ = window.emit("app-menu", action);
+        }
+    });
+
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // NVDEC VP9 на некоторых системах создаёт пайплайн, но не выдаёт кадры
@@ -74,6 +167,9 @@ pub fn run() {
         .manage(DirWatcher::default())
         .setup(|app| {
             dbus::spawn(app.handle().clone());
+
+            #[cfg(target_os = "macos")]
+            setup_macos_menu(app.handle())?;
 
             let args: Vec<String> = std::env::args().collect();
             if cli::daemon_mode(&args)
