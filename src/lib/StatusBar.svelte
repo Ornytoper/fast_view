@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { getVersion } from "@tauri-apps/api/app";
   import { formatDate, formatSize } from "./format";
   import { dateLocale, locale, t } from "./i18n";
   import type { Entry } from "./types";
@@ -12,6 +14,14 @@
     count: number;
     selected?: number;
   } = $props();
+
+  // Версия из tauri.conf.json: недоступна вне окна Tauri — молча пропускаем.
+  let version = $state("");
+  onMount(() => {
+    getVersion()
+      .then((value) => (version = value))
+      .catch(() => {});
+  });
 
   const typeLabel = $derived(
     !entry
@@ -35,4 +45,7 @@
     <span class="status-meta">{$t("selectedCount", { count: selected })}</span>
   {/if}
   <span class="status-count">{count} {$t("items")}</span>
+  {#if version}
+    <span class="status-version" title="fastview v{version}">v{version}</span>
+  {/if}
 </footer>
