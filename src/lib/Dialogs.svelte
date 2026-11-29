@@ -63,6 +63,15 @@
       });
     }
   });
+
+  /// В диалоге удаления фокус сразу на «Удалить»: Enter подтверждает
+  /// удаление, как в системных диалогах.
+  let deleteButton = $state<HTMLButtonElement | null>(null);
+  $effect(() => {
+    if (dialog?.kind === "delete") {
+      requestAnimationFrame(() => deleteButton?.focus());
+    }
+  });
 </script>
 
 <div
@@ -219,6 +228,7 @@
           type="button"
           class="primary danger"
           disabled={busy}
+          bind:this={deleteButton}
           onclick={onrunDelete}
         >
           {$t("delete")}
