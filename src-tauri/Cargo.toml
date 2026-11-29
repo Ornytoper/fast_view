@@ -33,7 +33,7 @@ trash = "5"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Перечисление логических дисков для селектора в топ-панели.
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # D-Bus-превьюер и X11-привязки нужны только на Linux.

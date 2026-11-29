@@ -107,8 +107,10 @@ fn windows_drives() -> Vec<DriveInfo> {
     use std::iter::once;
 
     use windows_sys::Win32::Storage::FileSystem::{
-        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, DRIVE_CDROM, DRIVE_FIXED,
-        DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
+        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::{
+        DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
     };
 
     let mask = unsafe { GetLogicalDrives() };
@@ -991,6 +993,22 @@ mod tests {
         choose_initial_dir, cli, copy_recursive, is_prefetchable, sanitize_name, unique_dir,
         unique_target,
     };
+
+    /// Селектор дисков: буквы валидные, метки не пустые.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_drive_list_is_sane() {
+        let drives = super::windows_drives();
+        assert!(!drives.is_empty(), "в системе есть хотя бы один диск");
+        for drive in &drives {
+            let mut chars = drive.letter.chars();
+            let letter = chars.next().unwrap();
+            assert_eq!(chars.next(), Some(':'));
+            assert_eq!(chars.next(), None);
+            assert!(letter.is_ascii_uppercase());
+            assert!(drive.label.as_deref().is_none_or(|label| !label.is_empty()));
+        }
+    }
 
     #[test]
     fn initial_dir_priority() {
