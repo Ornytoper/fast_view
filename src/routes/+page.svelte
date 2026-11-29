@@ -1430,6 +1430,7 @@
       onopen={handleOpen}
       onhex={handleHex}
       onextract={openExtractDialog}
+      ondeletekey={() => openDeleteDialog(selectedEntries)}
       autoplayVideo={hoverAutoplay}
       poster={poster}
     />

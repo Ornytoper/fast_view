@@ -13,6 +13,7 @@
     onopen,
     onhex,
     onextract,
+    ondeletekey,
     autoplayVideo,
     poster = null,
   }: {
@@ -23,6 +24,7 @@
     onopen: (entry: Entry, remember: boolean) => void;
     onhex: (entry: Entry, remember: boolean) => void;
     onextract: (entry: Entry) => void;
+    ondeletekey: () => void;
     autoplayVideo: boolean;
     poster?: string | null;
   } = $props();
@@ -115,6 +117,20 @@
     if (!videoActive || !visible) return;
 
     const onSeekKey = (event: KeyboardEvent) => {
+      // Delete и Cmd/Ctrl+Delete работают при открытой панели так же, как
+      // Cmd+Delete на macOS: перехватываем в capture-фазе, потому что
+      // медиа-контролы WebKit могут останавливать всплытие клавиш.
+      if (
+        event.code === "Delete" ||
+        (event.code === "Backspace" && (event.metaKey || event.ctrlKey))
+      ) {
+        if (isModalOpen() || isTextInput(event.target)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        ondeletekey();
+        return;
+      }
+
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
       if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
       if (isModalOpen() || isTextInput(event.target)) return;
