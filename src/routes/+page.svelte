@@ -841,10 +841,14 @@
     dialogBusy = true;
     dialogError = null;
     try {
-      await createDir(dir, dialogValue);
+      const created = await createDir(dir, dialogValue);
       dialog = null;
       showNotice($t("folderCreated"));
       await refresh();
+      // Курсор — на созданную папку, чтобы её можно было сразу переименовать
+      // или войти в неё Enter'ом.
+      const index = filtered.findIndex((entry) => entry.path === created);
+      if (index >= 0) select(index);
     } catch (error) {
       dialogError = String(error);
     } finally {
@@ -1242,6 +1246,16 @@
           oninput={(event) => updateQuery((event.currentTarget as HTMLInputElement).value)}
           onkeydown={onSearchKeydown}
         />
+        <button
+          type="button"
+          class="toggle"
+          disabled={!dir}
+          title={$t("newFolder")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            openNewFolderDialog();
+          }}>{$t("newFolder")}</button
+        >
         <button
           type="button"
           class="toggle"

@@ -50,6 +50,19 @@
   $effect(() => {
     if (passwordRequired) passwordInput?.focus();
   });
+
+  /// Поле имени в диалогах переименования/создания фокусируется сразу:
+  /// имя можно набирать, не трогая мышь.
+  let textInput = $state<HTMLInputElement | null>(null);
+  $effect(() => {
+    const kind = dialog?.kind;
+    if (kind === "rename" || kind === "newFolder" || kind === "extractFolder") {
+      requestAnimationFrame(() => {
+        textInput?.focus();
+        textInput?.select();
+      });
+    }
+  });
 </script>
 
 <div
@@ -151,7 +164,7 @@
       <p class="meta extract-path">{dialog.parent}</p>
       <label class="field"
         >{$t("newFolder")}
-        <input bind:value onkeydown={onkeydown} />
+        <input bind:this={textInput} bind:value onkeydown={onkeydown} />
       </label>
       <div class="actions">
         <button
@@ -168,7 +181,7 @@
       <h3>{$t("rename")}</h3>
       <label class="field"
         >{$t("rename")}
-        <input bind:value onkeydown={onkeydown} />
+        <input bind:this={textInput} bind:value onkeydown={onkeydown} />
       </label>
       <div class="actions">
         <button type="button" class="primary" disabled={busy} onclick={onrunRename}>
@@ -180,7 +193,7 @@
       <h3>{$t("newFolder")}</h3>
       <label class="field"
         >{$t("newFolder")}
-        <input bind:value onkeydown={onkeydown} />
+        <input bind:this={textInput} bind:value onkeydown={onkeydown} />
       </label>
       <div class="actions">
         <button
