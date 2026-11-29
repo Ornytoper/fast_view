@@ -76,6 +76,99 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
             .unwrap_or(false),
     })
 }
+/// Один логический диск для селектора в топ-панели.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveInfo {
+    /// Буква с двоеточием, например `C:`.
+    pub letter: String,
+    /// Метка тома, если её удалось прочитать без риска блокировки.
+    pub label: Option<String>,
+    /// Тип диска: fixed, removable, cdrom, network, ramdisk, unknown.
+    pub kind: String,
+}
+
+/// Логические диски Windows: список для выпадающего меню.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+pub fn list_drives() -> Vec<DriveInfo> {
+    windows_drives()
+}
+
+/// На Linux и macOS дисков-букв нет — селектор просто не показывается.
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+pub fn list_drives() -> Vec<DriveInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_drives() -> Vec<DriveInfo> {
+    use std::iter::once;
+
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW, DRIVE_CDROM, DRIVE_FIXED,
+        DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
+    };
+
+    let mask = unsafe { GetLogicalDrives() };
+    if mask == 0 {
+        return Vec::new();
+    }
+
+    let mut drives = Vec::new();
+    for index in 0..26u32 {
+        if mask & (1 << index) == 0 {
+            continue;
+        }
+        let letter = char::from(b'A' + index as u8);
+        let root: Vec<u16> = format!("{letter}:\\")
+            .encode_utf16()
+            .chain(once(0))
+            .collect();
+        let kind = match unsafe { GetDriveTypeW(root.as_ptr()) } {
+            DRIVE_REMOVABLE => "removable",
+            DRIVE_FIXED => "fixed",
+            DRIVE_REMOTE => "network",
+            DRIVE_CDROM => "cdrom",
+            DRIVE_RAMDISK => "ramdisk",
+            _ => "unknown",
+        };
+        // Метку спрашиваем только у несменяемых носителей: у сетевого
+        // диска и пустого привода запрос может подвиснуть.
+        let label = if kind == "fixed" || kind == "ramdisk" {
+            let mut name = [0u16; 261];
+            let ok = unsafe {
+                GetVolumeInformationW(
+                    root.as_ptr(),
+                    name.as_mut_ptr(),
+                    name.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if ok != 0 {
+                let len = name.iter().position(|&c| c == 0).unwrap_or(0);
+                let label = String::from_utf16_lossy(&name[..len]);
+                (!label.is_empty()).then_some(label)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        drives.push(DriveInfo {
+            letter: format!("{letter}:"),
+            label,
+            kind: kind.to_string(),
+        });
+    }
+    drives
+}
+
 /// Читает папку в фоновом потоке и ставит её под наблюдение.
 #[tauri::command]
 pub async fn list_dir(

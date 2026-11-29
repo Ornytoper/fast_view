@@ -17,6 +17,7 @@
     getSettings,
     hexPreview,
     listDir,
+    listDrives,
     openExternal,
     pastePaths,
     prefetch,
@@ -45,6 +46,7 @@
   } from "$lib/list";
   import type {
     Entry,
+    DriveInfo,
     ExtractProgress,
     ExtractResult,
     SelectModifiers,
@@ -81,6 +83,8 @@
   let lastExtractDir = $state("");
   let hoverAutoplay = $state(true);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
+  // Диски Windows: на других ОС список пуст, селектор не рисуется.
+  let drives = $state<DriveInfo[]>([]);
 
   /// Предзагрузка картинки: к моменту Space/стрелки WebKit уже держит её
   /// в кэше, поэтому панель не ждёт декодирования.
@@ -534,8 +538,23 @@
     void loadDir(path);
   }
 
+  /** Буква диска из пути Windows (`C:\…`, `\\?\C:\…`), иначе пусто. */
+  function driveOf(path: string): string {
+    const match = /([A-Za-z]):/.exec(path);
+    return match ? match[0].toUpperCase() : "";
+  }
+
+  function onDriveChange(event: Event) {
+    const select = event.currentTarget as HTMLSelectElement;
+    select.blur();
+    const letter = select.value;
+    if (!letter || letter === driveOf(dir)) return;
+    navigate(`${letter}\\`);
+  }
+
   function goUp() {
-    if (!dir || dir === "/") return;
+    // В корне диска выше подниматься некуда (на Windows это `C:`).
+    if (!dir || dir === "/" || /^[A-Za-z]:[\\/]*$/.test(dir)) return;
     void loadDir(parentDir(dir));
   }
 
@@ -1244,6 +1263,10 @@
 
     (async () => {
       try {
+        // Диски нужны сразу для селектора; ошибка не мешает запуску.
+        listDrives()
+          .then((list) => (drives = list))
+          .catch(() => {});
         const [initial, config] = await Promise.all([
           bootstrap(),
           getSettings().catch(() => null),
@@ -1278,6 +1301,21 @@
   <div class="app" class:with-preview={previewOpen}>
     <header class="list-header">
       <div class="nav-row">
+        {#if drives.length > 0}
+          <select
+            class="drive-select"
+            aria-label={$t("drive")}
+            title={$t("drive")}
+            value={driveOf(dir)}
+            onchange={onDriveChange}
+          >
+            {#each drives as drive (drive.letter)}
+              <option value={drive.letter}>
+                {drive.label ? `${drive.letter} ${drive.label}` : drive.letter}
+              </option>
+            {/each}
+          </select>
+        {/if}
         <div class="nav-buttons">
           <button
             class="nav-btn"

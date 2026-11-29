@@ -135,6 +135,13 @@ export type Bootstrap = {
   openPreview: boolean;
 };
 
+/** Логический диск Windows (для селектора в топ-панели). */
+export type DriveInfo = {
+  letter: string;
+  label: string | null;
+  kind: string;
+};
+
 export type OpenRequest = {
   path: string;
   openPreview: boolean;

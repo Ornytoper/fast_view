@@ -1288,7 +1288,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fastview"
-version = "1.18.3"
+version = "1.19.0"
 dependencies = [
  "dirs 5.0.1",
  "fastview-core",
@@ -1307,6 +1307,7 @@ dependencies = [
  "tempfile",
  "trash",
  "url",
+ "windows-sys 0.61.2",
  "x11rb",
  "zbus 6.5.0",
 ]

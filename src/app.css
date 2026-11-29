@@ -771,6 +771,31 @@ button {
   cursor: default;
 }
 
+/* Селектор дисков (Windows): вписан в высоту кнопок навигации. */
+.drive-select {
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: #14161a;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  max-width: 140px;
+}
+
+.drive-select:hover,
+.drive-select:focus {
+  color: var(--text);
+  border-color: #3a4150;
+  outline: none;
+}
+
+.drive-select option {
+  background: #14161a;
+  color: var(--text);
+}
+
 .icon-size {
   display: flex;
   gap: 2px;

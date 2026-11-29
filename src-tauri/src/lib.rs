@@ -188,6 +188,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::list_drives,
             commands::list_dir,
             commands::preview,
             commands::prefetch,
