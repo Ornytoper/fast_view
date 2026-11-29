@@ -1,4 +1,5 @@
 import type { Entry } from "./types";
+import { protocolUrl } from "./api";
 
 export type SortKey = "name" | "size" | "modified";
 
@@ -93,7 +94,7 @@ const THUMB_EXTS = new Set([
 export function thumbUrl(entry: Entry, size = 48): string | null {
   if (!entry.ext || !THUMB_EXTS.has(entry.ext)) return null;
   const pixels = Math.min(512, Math.max(16, Math.round(size)));
-  return `fastview://localhost/?p=${encodeURIComponent(entry.path)}&thumb=${pixels}`;
+  return protocolUrl(entry.path, `&thumb=${pixels}`);
 }
 
 export const ICON_SIZES = [20, 28, 36, 48, 64, 80, 96] as const;

@@ -22,6 +22,7 @@
     pastePaths,
     prefetch,
     preview as fetchPreview,
+    protocolUrl,
     renamePath,
     resolvePath,
     setSettings,
@@ -96,7 +97,7 @@
     if (preloadedImages.has(path)) return;
     preloadedImages.add(path);
     const image = new Image();
-    image.src = `fastview://localhost/?p=${encodeURIComponent(path)}`;
+    image.src = protocolUrl(path);
     preloadQueue.push(image);
     while (preloadQueue.length > 6) preloadQueue.shift();
     if (preloadedImages.size > 2000) preloadedImages.clear();

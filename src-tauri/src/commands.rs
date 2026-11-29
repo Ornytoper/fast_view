@@ -597,7 +597,15 @@ fn file_url(path: &Path) -> String {
     use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
     let path = path.to_string_lossy();
     let encoded = utf8_percent_encode(&path, NON_ALPHANUMERIC);
-    format!("fastview://localhost/?p={encoded}")
+    // WebView2 (Windows) не поддерживает кастомные схемы в подресурсах:
+    // wry перехватывает только http://fastview.localhost (см. его
+    // custom_protocol_workaround). WebKitGTK и WKWebView понимают
+    // fastview:// напрямую.
+    if cfg!(windows) {
+        format!("http://fastview.localhost/?p={encoded}")
+    } else {
+        format!("fastview://localhost/?p={encoded}")
+    }
 }
 
 #[derive(Debug, Serialize)]

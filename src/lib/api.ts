@@ -11,6 +11,18 @@ import type {
 
 export const bootstrap = () => invoke<Bootstrap>("bootstrap");
 export const listDrives = () => invoke<DriveInfo[]>("list_drives");
+
+/// На Windows WebView2 не умеет кастомные схемы в подресурсах (img, iframe,
+/// pdf.js): wry перехватывает только http://<scheme>.localhost
+/// (см. custom_protocol_workaround в wry). WebKitGTK и WKWebView понимают
+/// fastview:// напрямую.
+const IS_WINDOWS = /Windows/.test(navigator.userAgent);
+
+/** URL файла через кастомный протокол fastview. */
+export function protocolUrl(path: string, query = ""): string {
+  const base = IS_WINDOWS ? "http://fastview.localhost/" : "fastview://localhost/";
+  return `${base}?p=${encodeURIComponent(path)}${query}`;
+}
 export const listDir = (path: string) => invoke<Entry[]>("list_dir", { path });
 export const preview = (path: string) =>
   invoke<PreviewPayload>("preview", { path });
