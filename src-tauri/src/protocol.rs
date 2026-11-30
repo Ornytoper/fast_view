@@ -9,6 +9,16 @@ use std::{
 };
 
 use tauri::http::{Response, StatusCode, header};
+
+/// CSP для активных типов (текст, SVG): внедрённый сценарий не выполняется.
+const CONTENT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+/// Политика для HTML (отдельный набор: iframe со своим sandbox).
+const HTML_CSP: &str =
+    "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+/// Запретить кросс-происхождение для всего, что отдаёт протокол.
+const RESOURCE_POLICY: &str = "same-origin";
+const CORP_HEADER: header::HeaderName =
+    header::HeaderName::from_static("cross-origin-resource-policy");
 use tauri::{AppHandle, Manager};
 
 use fastview_core::classify::mime_for_path;
@@ -267,6 +277,7 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "private, max-age=300")
+                .header(CORP_HEADER, RESOURCE_POLICY)
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(data)
@@ -290,19 +301,21 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
 
     if let Some((start, end)) = range {
         return match read_range(&canonical, start, end) {
-            Ok(data) => Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, mime)
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(
-                    header::CONTENT_RANGE,
-                    format!("bytes {start}-{end}/{}", meta.len()),
-                )
-                .header(header::CACHE_CONTROL, "no-store")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .body(data)
-                .unwrap(),
+            Ok(data) => {
+                let builder = Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, &mime)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                    .header(CORP_HEADER, RESOURCE_POLICY)
+                    .header(
+                        header::CONTENT_RANGE,
+                        format!("bytes {start}-{end}/{}", meta.len()),
+                    )
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                apply_content_policy(builder, &mime).body(data).unwrap()
+            }
             Err(_) => plain(StatusCode::NOT_FOUND, "unreadable"),
         };
     }
@@ -312,22 +325,35 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         Err(_) => return plain(StatusCode::NOT_FOUND, "unreadable"),
     };
 
-    let mut builder = Response::builder()
+    file_response(mime, data)
+}
+
+/// Полный ответ с файлом (без Range): CSP для активных типов, CORP для всех.
+fn file_response(mime: String, data: Vec<u8>) -> Response<Vec<u8>> {
+    let builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime.clone())
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
+        .header(CORP_HEADER, RESOURCE_POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    apply_content_policy(builder, &mime).body(data).unwrap()
+}
 
+/// Активные типы (текст, SVG, HTML) получают CSP, чтобы внедрённый в
+/// содержимое сценарий не выполнялся; остальные ответы — без CSP.
+fn apply_content_policy(
+    builder: tauri::http::response::Builder,
+    mime: &str,
+) -> tauri::http::response::Builder {
     if mime == "text/html" {
-        builder = builder.header(
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:",
-        );
+        builder.header(header::CONTENT_SECURITY_POLICY, HTML_CSP)
+    } else if mime.starts_with("text/") || mime == "image/svg+xml" {
+        builder.header(header::CONTENT_SECURITY_POLICY, CONTENT_CSP)
+    } else {
+        builder
     }
-
-    builder.body(data).unwrap()
 }
 
 /// Уменьшенная PNG-копия для списка файлов.
@@ -403,13 +429,54 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(CORP_HEADER, RESOURCE_POLICY)
         .body(message.as_bytes().to_vec())
         .unwrap()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ThumbCache, evict_thumbs, thumbnail};
+    use super::{
+        CONTENT_CSP, CORP_HEADER, HTML_CSP, RESOURCE_POLICY, ThumbCache, evict_thumbs,
+        file_response, thumbnail,
+    };
+    use tauri::http::header;
+
+    #[test]
+    fn active_content_types_get_csp_and_corp() {
+        for mime in ["text/html", "text/plain", "image/svg+xml"] {
+            let response = file_response(mime.into(), Vec::new());
+            let csp = response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap();
+            assert_eq!(
+                csp,
+                if mime == "text/html" {
+                    HTML_CSP
+                } else {
+                    CONTENT_CSP
+                }
+            );
+            assert_eq!(
+                response.headers().get(CORP_HEADER).unwrap(),
+                RESOURCE_POLICY
+            );
+        }
+
+        // Пассивные типы — без CSP, но с CORP.
+        let response = file_response("image/png".into(), Vec::new());
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .is_none()
+        );
+        assert_eq!(
+            response.headers().get(CORP_HEADER).unwrap(),
+            RESOURCE_POLICY
+        );
+    }
 
     #[test]
     fn disk_thumb_cache_is_trimmed_to_the_limit() {

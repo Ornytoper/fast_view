@@ -34,8 +34,8 @@ export const videoPoster = (path: string) =>
   invoke<string | null>("video_poster", { path });
 export const hexPreview = (path: string) =>
   invoke<PreviewPayload>("hex_preview", { path });
-export const openExternal = (path: string) =>
-  invoke<void>("open_external", { path });
+export const openExternal = (path: string, confirmed = false) =>
+  invoke<void>("open_external", { path, confirmed });
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) =>
   invoke<void>("set_settings", { settings });
@@ -43,8 +43,8 @@ export const resolvePath = (path: string) =>
   invoke<OpenRequest>("resolve_path", { path });
 export const extractArchive = (path: string, dest?: string, password?: string) =>
   invoke<ExtractResult>("extract_archive", { path, dest, password });
-export const createDirectory = (path: string) =>
-  invoke<string>("create_directory", { path });
+export const allowDialogDir = (path: string) =>
+  invoke<string>("allow_dialog_dir", { path });
 export const createDir = (parent: string, name: string) =>
   invoke<string>("create_dir", { parent, name });
 export const renamePath = (path: string, newName: string) =>

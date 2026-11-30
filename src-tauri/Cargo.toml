@@ -24,6 +24,7 @@ fastview-core = { path = "../crates/core" }
 percent-encoding = "2"
 url = "2"
 tauri-plugin-single-instance = "2"
+getrandom = "0.2"
 notify = "8"
 open = "5"
 dirs = "5"

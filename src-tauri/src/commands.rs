@@ -659,9 +659,11 @@ pub async fn extract_archive(
         None => unique_dir(parent, &stem),
     };
 
-    // Папка распаковки может быть выбрана где угодно — разрешаем её,
-    // чтобы работали «Открыть папку» и протокол.
-    state.allow(&dest);
+    // Назначение обязано быть разрешённым заранее: внутри открытой папки
+    // или выбранное пользователем в нативном диалоге (allow_dialog_dir).
+    if !state.is_allowed(&dest) {
+        return Err("папка назначения вне разрешённых корней — выберите её через «Обзор…»".into());
+    }
 
     let source = canonical.clone();
     let target = dest.clone();
@@ -828,24 +830,16 @@ fn remove_path(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Разрешает папку, выбранную пользователем в нативном диалоге:
+/// только такой жест открывает путь вне текущих корней.
 #[tauri::command]
-pub fn create_directory(state: State<'_, AppState>, path: String) -> Result<String, String> {
-    let path = PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err("нужен абсолютный путь".into());
+pub fn allow_dialog_dir(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let canonical = PathBuf::from(&path)
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !canonical.is_dir() {
+        return Err("выбранный путь не является папкой".into());
     }
-
-    if path.exists() {
-        if !path.is_dir() {
-            return Err("путь занят файлом".into());
-        }
-        let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-        state.allow(&canonical);
-        return Ok(canonical.to_string_lossy().into_owned());
-    }
-
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
     state.allow(&canonical);
     Ok(canonical.to_string_lossy().into_owned())
 }
@@ -873,6 +867,9 @@ pub fn rename_path(
     new_name: String,
 ) -> Result<String, String> {
     let source = allowed_path(&state, Path::new(&path))?;
+    if !state.is_in_current(&source) {
+        return Err("можно переименовывать только внутри открытой папки".into());
+    }
     let name = sanitize_name(&new_name)?;
     let parent = source
         .parent()
@@ -902,6 +899,14 @@ pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(),
                 continue;
             }
         };
+        // Удалять можно только внутри папки, показанной на экране.
+        if !state.is_in_current(&source) {
+            errors.push(format!(
+                "{}: можно удалять только внутри открытой папки",
+                source.display()
+            ));
+            continue;
+        }
         if state.is_protected(&source) {
             errors.push(format!(
                 "нельзя удалить открытую папку: {}",
@@ -935,6 +940,9 @@ pub fn paste_paths(
     cut: bool,
 ) -> Result<Vec<String>, String> {
     let dest = allowed_dir(&state, Path::new(&dest_dir))?;
+    if !state.is_in_current(&dest) {
+        return Err("вставлять можно только в открытую папку".into());
+    }
     let mut created = Vec::new();
 
     for raw in paths {
@@ -986,12 +994,29 @@ pub fn resolve_path(state: State<'_, AppState>, path: String) -> Result<cli::Ope
     Ok(request)
 }
 
+/// Расширения, которые могут исполниться или подменить открытие:
+/// запускаем только после явного подтверждения пользователя.
+const EXECUTABLE_EXTS: &[&str] = &[
+    "desktop", "sh", "appimage", "exe", "bat", "cmd", "msi", "app", "deb", "rpm",
+];
+
 #[tauri::command]
-pub fn open_external(state: State<'_, AppState>, path: String) -> Result<(), String> {
+pub fn open_external(
+    state: State<'_, AppState>,
+    path: String,
+    confirmed: Option<bool>,
+) -> Result<(), String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
         return Err("path outside opened folder".into());
     }
+
+    let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
+    if EXECUTABLE_EXTS.contains(&ext.as_str()) && !confirmed.unwrap_or(false) {
+        // Фронтенд показывает подтверждение и повторяет вызов с confirmed.
+        return Err("executable-open-needs-confirmation".into());
+    }
+
     open::that(&canonical).map_err(|e| e.to_string())
 }
 

@@ -26,6 +26,10 @@ pub struct ExtractProgress {
 pub const PASSWORD_REQUIRED: &str = "archive-password-required";
 /// Пароль передан, но не подошёл.
 pub const PASSWORD_WRONG: &str = "archive-password-wrong";
+/// Суммарный размер распаковки превысил лимит.
+pub const LIMIT_EXCEEDED: &str = "extract-limit-exceeded";
+/// Лимит по умолчанию: защита от zip-бомб и заниженных заголовков.
+pub const DEFAULT_MAX_EXTRACT_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Извлечение архивов, поддерживаемых нативно: RPA, ZIP, 7z.
 pub fn extract(path: &Path, dest: &Path) -> Result<usize, String> {
@@ -47,17 +51,34 @@ pub fn extract_with_password(
     path: &Path,
     dest: &Path,
     password: Option<&str>,
+    progress: impl FnMut(ExtractProgress),
+) -> Result<usize, String> {
+    extract_limited(path, dest, password, DEFAULT_MAX_EXTRACT_BYTES, progress)
+}
+
+/// То же с явным лимитом суммарного размера (для тестов).
+pub(crate) fn extract_limited(
+    path: &Path,
+    dest: &Path,
+    password: Option<&str>,
+    limit: u64,
     mut progress: impl FnMut(ExtractProgress),
 ) -> Result<usize, String> {
-    match extension(path).as_deref() {
+    let dest_existed = dest.exists();
+    let result = match extension(path).as_deref() {
         Some("rpa") => {
             let archive = crate::rpa::RpaArchive::open(path)?;
-            archive.extract_with_progress(path, dest, &mut progress)
+            archive.extract_with_progress_limited(path, dest, limit, &mut progress)
         }
-        Some("zip") => extract_zip(path, dest, password, &mut progress),
-        Some("7z") => extract_7z(path, dest, password, &mut progress),
+        Some("zip") => extract_zip(path, dest, password, limit, &mut progress),
+        Some("7z") => extract_7z(path, dest, password, limit, &mut progress),
         other => Err(format!("распаковка {other:?} не поддерживается")),
+    };
+    if result.is_err() && !dest_existed {
+        // Частично записанные файлы не оставляем в пользовательской папке.
+        let _ = fs::remove_dir_all(dest);
     }
+    result
 }
 
 /// Считает прогресс и ограничивает частоту колбэков.
@@ -66,22 +87,36 @@ pub(crate) struct Reporter<'a, F: FnMut(ExtractProgress)> {
     total_files: usize,
     done_bytes: u64,
     done_files: usize,
+    /// Лимит суммарного размера: защита от заниженных заголовков.
+    limit: u64,
     last: Instant,
     callback: &'a mut F,
 }
 
 impl<'a, F: FnMut(ExtractProgress)> Reporter<'a, F> {
-    pub(crate) fn new(total_bytes: u64, total_files: usize, callback: &'a mut F) -> Self {
+    pub(crate) fn new(
+        total_bytes: u64,
+        total_files: usize,
+        limit: u64,
+        callback: &'a mut F,
+    ) -> Self {
         let mut reporter = Self {
             total_bytes,
             total_files,
             done_bytes: 0,
             done_files: 0,
+            limit,
             last: Instant::now() - Duration::from_secs(1),
             callback,
         };
         reporter.emit();
         reporter
+    }
+
+    /// Фактически записано больше, чем допускает лимит: архив с
+    /// заниженным заголовком останавливаем прямо во время копирования.
+    pub(crate) fn exceeded(&self) -> bool {
+        self.done_bytes > self.limit
     }
 
     fn emit(&mut self) {
@@ -116,6 +151,51 @@ impl<'a, F: FnMut(ExtractProgress)> Reporter<'a, F> {
     }
 }
 
+/// Открывает файл назначения с защитой от симлинков: родитель должен
+/// оставаться внутри `dest` (по каноническому пути), а сама цель не может
+/// быть симлинком (O_NOFOLLOW на Unix).
+pub(crate) fn open_output_file(dest: &Path, target: &Path) -> io::Result<File> {
+    let canonical_dest = dest.canonicalize().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("недоступна папка распаковки: {error}"),
+        )
+    })?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "нет родительской папки"))?;
+    let canonical_parent = parent.canonicalize().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("недоступен родитель назначения: {error}"),
+        )
+    })?;
+    if !canonical_parent.starts_with(&canonical_dest) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{}: запись вне папки распаковки (симлинк)",
+                target.display()
+            ),
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(target)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::create(target)
+    }
+}
+
 /// Копирует поток и сообщает о каждом прочитанном куске.
 pub(crate) fn copy_reported<R, W, F>(
     reader: &mut R,
@@ -135,6 +215,9 @@ where
         }
         writer.write_all(&buffer[..read])?;
         reporter.add(read as u64);
+        if reporter.exceeded() {
+            return Err(io::Error::new(io::ErrorKind::FileTooLarge, LIMIT_EXCEEDED));
+        }
     }
 }
 
@@ -142,6 +225,7 @@ fn extract_zip(
     path: &Path,
     dest: &Path,
     password: Option<&str>,
+    limit: u64,
     progress: &mut impl FnMut(ExtractProgress),
 ) -> Result<usize, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
@@ -168,7 +252,7 @@ fn extract_zip(
         return Err(PASSWORD_REQUIRED.into());
     }
 
-    let mut reporter = Reporter::new(total_bytes, total_files, progress);
+    let mut reporter = Reporter::new(total_bytes, total_files, limit, progress);
     let mut written = 0;
 
     for index in 0..archive.len() {
@@ -201,7 +285,7 @@ fn extract_zip(
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let mut output = File::create(&target).map_err(|e| e.to_string())?;
+        let mut output = open_output_file(dest, &target).map_err(|e| e.to_string())?;
         if let Err(error) = copy_reported(&mut entry, &mut output, &mut reporter) {
             // ZipCrypto не проверяет пароль сразу: неверный проявляется
             // испорченными данными и ошибкой CRC при чтении.
@@ -222,6 +306,7 @@ fn extract_7z(
     path: &Path,
     dest: &Path,
     password: Option<&str>,
+    limit: u64,
     progress: &mut impl FnMut(ExtractProgress),
 ) -> Result<usize, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
@@ -242,8 +327,11 @@ fn extract_7z(
         .filter(|entry| !entry.is_directory())
         .map(|entry| entry.size())
         .sum();
+    if total_bytes > limit {
+        return Err(LIMIT_EXCEEDED.into());
+    }
 
-    let mut reporter = Reporter::new(total_bytes, total_files, progress);
+    let mut reporter = Reporter::new(total_bytes, total_files, limit, progress);
     let mut written = 0;
 
     reader
@@ -261,23 +349,34 @@ fn extract_7z(
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
-            let mut output = File::create(&target)?;
+            let mut output = open_output_file(dest, &target)?;
             copy_reported(data, &mut output, &mut reporter)?;
+            if reporter.exceeded() {
+                return Ok(false);
+            }
             reporter.file_done();
             written += 1;
             Ok(true)
         })
         .map_err(|error| sevenz_error(&error))?;
 
+    if reporter.exceeded() {
+        return Err(LIMIT_EXCEEDED.into());
+    }
+
     reporter.finish();
     Ok(written)
 }
 
 fn sevenz_error(error: &sevenz_rust::Error) -> String {
+    let text = error.to_string();
+    if text.contains(LIMIT_EXCEEDED) {
+        return LIMIT_EXCEEDED.into();
+    }
     match error {
         sevenz_rust::Error::PasswordRequired => PASSWORD_REQUIRED.into(),
         sevenz_rust::Error::MaybeBadPassword(_) => PASSWORD_WRONG.into(),
-        other => other.to_string(),
+        _other => text,
     }
 }
 
@@ -457,6 +556,46 @@ mod tests {
         let count = extract_with_password(&archive, &dest, Some("s3cret"), |_| {}).unwrap();
         assert_eq!(count, 1);
         assert_eq!(fs::read(dest.join("note.txt")).unwrap(), b"hello seven zip");
+    }
+
+    #[test]
+    fn zip_extract_stops_when_limit_is_exceeded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        build_zip(
+            &archive,
+            &[("one.txt", b"hello world"), ("two.txt", b"second file")],
+        );
+
+        let dest = tmp.path().join("out");
+        let error = extract_limited(&archive, &dest, None, 10, |_| {}).unwrap_err();
+        assert_eq!(error, LIMIT_EXCEEDED);
+        assert!(
+            !dest.exists(),
+            "частично распакованные файлы удаляются вместе с папкой"
+        );
+    }
+
+    #[test]
+    fn zip_extract_does_not_write_through_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.zip");
+        build_zip(&archive, &[("sub/x.txt", b"escape?")]);
+
+        let dest = tmp.path().join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, dest.join("sub")).unwrap();
+
+        let error = extract_limited(&archive, &dest, None, u64::MAX, |_| {}).unwrap_err();
+        assert!(error.contains("симлинк"), "ошибка: {error}");
+        assert!(
+            !outside.join("x.txt").exists(),
+            "запись через симлинк должна быть отклонена"
+        );
     }
 
     #[test]

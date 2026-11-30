@@ -11,6 +11,9 @@ use serde_pickle::{HashableValue, Value};
 
 const MAX_NAME_CHARS: usize = 512;
 
+/// Заголовок RPA — короткая строка; длиннее этого файла не бывает.
+const MAX_HEADER_LINE: u64 = 4096;
+
 #[derive(Debug, Clone)]
 pub struct RpaPart {
     pub offset: u64,
@@ -34,8 +37,17 @@ impl RpaArchive {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut reader = BufReader::new(File::open(path).map_err(|e| e.to_string())?);
 
+        // Лимит строки заголовка: файл без перевода строки не должен
+        // читать в память весь диск.
         let mut header = String::new();
-        reader.read_line(&mut header).map_err(|e| e.to_string())?;
+        reader
+            .by_ref()
+            .take(MAX_HEADER_LINE)
+            .read_line(&mut header)
+            .map_err(|e| e.to_string())?;
+        if !header.ends_with('\n') && header.len() as u64 >= MAX_HEADER_LINE {
+            return Err("заголовок RPA слишком длинный".into());
+        }
         let header = header.trim_end_matches(['\r', '\n']);
         let parts: Vec<&str> = header.split_whitespace().collect();
 
@@ -125,10 +137,24 @@ impl RpaArchive {
         dest: &Path,
         mut progress: impl FnMut(ExtractProgress),
     ) -> Result<usize, String> {
+        self.extract_with_progress_limited(archive, dest, u64::MAX, &mut progress)
+    }
+
+    /// То же с явным лимитом суммарного размера (для тестов).
+    pub fn extract_with_progress_limited(
+        &self,
+        archive: &Path,
+        dest: &Path,
+        limit: u64,
+        mut progress: impl FnMut(ExtractProgress),
+    ) -> Result<usize, String> {
         fs::create_dir_all(dest).map_err(|e| e.to_string())?;
         let mut file = File::open(archive).map_err(|e| e.to_string())?;
         let total_bytes = self.entries.values().map(|entry| entry.size).sum();
-        let mut reporter = Reporter::new(total_bytes, self.entries.len(), &mut progress);
+        if total_bytes > limit {
+            return Err(crate::archive_extract::LIMIT_EXCEEDED.into());
+        }
+        let mut reporter = Reporter::new(total_bytes, self.entries.len(), limit, &mut progress);
         let mut written = 0;
 
         for (name, entry) in &self.entries {
@@ -138,10 +164,14 @@ impl RpaArchive {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
 
-            let mut output = File::create(&target).map_err(|e| e.to_string())?;
+            let mut output = crate::archive_extract::open_output_file(dest, &target)
+                .map_err(|e| e.to_string())?;
             for part in &entry.parts {
                 output.write_all(&part.prefix).map_err(|e| e.to_string())?;
                 reporter.add(part.prefix.len() as u64);
+                if reporter.exceeded() {
+                    return Err(crate::archive_extract::LIMIT_EXCEEDED.into());
+                }
 
                 file.seek(SeekFrom::Start(part.offset))
                     .map_err(|e| e.to_string())?;
@@ -151,6 +181,9 @@ impl RpaArchive {
                     .map_err(|e| e.to_string())?;
                 if limited.limit() > 0 {
                     return Err(format!("архив обрывается на файле {name}"));
+                }
+                if reporter.exceeded() {
+                    return Err(crate::archive_extract::LIMIT_EXCEEDED.into());
                 }
             }
 
@@ -302,6 +335,22 @@ mod tests {
     }
 
     #[test]
+    fn rpa_extract_stops_when_limit_is_exceeded() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("game.rpa");
+        build_rpa(&archive, Some(1), b"hello world", "data.txt");
+
+        let dest = tmp.path().join("out");
+        let error =
+            crate::archive_extract::extract_limited(&archive, &dest, None, 5, |_| {}).unwrap_err();
+        assert_eq!(error, crate::archive_extract::LIMIT_EXCEEDED);
+        assert!(
+            !dest.exists(),
+            "частично распакованные файлы удаляются вместе с папкой"
+        );
+    }
+
+    #[test]
     fn rejects_path_traversal() {
         let tmp = tempfile::tempdir().unwrap();
         let archive = tmp.path().join("evil.rpa");
@@ -318,6 +367,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("fake.rpa");
         fs::write(&path, b"not an rpa file\n").unwrap();
+        assert!(RpaArchive::open(&path).is_err());
+    }
+
+    #[test]
+    fn rejects_header_without_newline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("no-newline.rpa");
+        // Строка без \n длиннее лимита: read_line не должен тянуть её всю.
+        fs::write(&path, vec![0x78u8; 8192]).unwrap();
         assert!(RpaArchive::open(&path).is_err());
     }
 }

@@ -175,4 +175,5 @@ export type Dialog =
   | { kind: "extractFolder"; entry: Entry; parent: string }
   | { kind: "rename"; entry: Entry }
   | { kind: "newFolder" }
-  | { kind: "delete"; entries: Entry[] };
+  | { kind: "delete"; entries: Entry[] }
+  | { kind: "confirmOpen"; entry: Entry };

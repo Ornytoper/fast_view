@@ -52,6 +52,7 @@ const entries = {
     { name: "gradient.svg", path: `${root}/images/gradient.svg`, isDir: false, size: 520, modifiedMs: 1732000000000, ext: "svg", hasSubdirs: false },
     { name: "art.avif", path: `${root}/images/art.avif`, isDir: false, size: 900000, modifiedMs: 1732000000000, ext: "avif", hasSubdirs: false },
     { name: "secret.zip", path: `${root}/images/secret.zip`, isDir: false, size: 5000, modifiedMs: 1732000000000, ext: "zip", hasSubdirs: false },
+    { name: "run.sh", path: `${root}/images/run.sh`, isDir: false, size: 120, modifiedMs: 1732000000000, ext: "sh", hasSubdirs: false },
   ],
   [`${root}/edge`]: [], [`${root}/text`]: [],
 };
@@ -123,7 +124,11 @@ const stub = `
       if (cmd === "video_poster") { await new Promise(r => setTimeout(r, 120)); return args.path.endsWith(".mp4") ? "/mock-poster.jpg" : null; }
       if (cmd === "get_settings") { const s = localStorage.getItem("fvSettings"); return s ? JSON.parse(s) : { sortKey: "name", sortDesc: false, showHidden: false, locale: "", iconSize: 20, lastExtractDir: "", hoverAutoplay: true }; }
       if (cmd === "set_settings") { localStorage.setItem("fvSettings", JSON.stringify(args.settings)); return null; }
-      if (cmd === "open_external") { window.__opened = args.path; return null; }
+      if (cmd === "open_external") {
+        if (args.path.endsWith(".sh") && !args.confirmed) throw "executable-open-needs-confirmation";
+        window.__opened = args.path;
+        return null;
+      }
       if (cmd === "prefetch") return null;
       if (cmd === "hex_preview") return { kind: "hex", lines: "00000000  00\\n", truncated: false, size: 1, bytesRead: 1, mime: "x", binary: true };
       if (cmd === "resolve_path") return { path: args.path, openPreview: true, isDir: false };
@@ -138,7 +143,7 @@ const stub = `
         window.__emit("extract-progress", { done_bytes: 100, total_bytes: 100, done_files: 4, total_files: 4 });
         return { dest: args.dest || root + "/out", files: 4 };
       }
-      if (cmd === "create_directory") return args.path;
+      if (cmd === "allow_dialog_dir") return args.path;
       if (cmd === "create_dir") return args.parent + "/" + args.name;
       if (cmd === "rename_path") return args.path.replace(/[^/]+$/, args.newName);
       if (cmd === "trash_paths") { window.__trashed = args.paths; return null; }

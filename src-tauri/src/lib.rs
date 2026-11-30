@@ -23,6 +23,8 @@ pub fn debug_log(line: &str) {
     // без блокировки строки перемешиваются.
     static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOG_LOCK.lock();
+    // Переводы строк внутри сообщения ломают формат журнала.
+    let line = line.replace(['\n', '\r'], " ");
     let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -198,7 +200,7 @@ pub fn run() {
             commands::open_external,
             commands::extract_archive,
             commands::create_dir,
-            commands::create_directory,
+            commands::allow_dialog_dir,
             commands::rename_path,
             commands::trash_paths,
             commands::paste_paths,

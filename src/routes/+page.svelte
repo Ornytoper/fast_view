@@ -10,9 +10,9 @@
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
   import {
+    allowDialogDir,
     bootstrap,
     createDir,
-    createDirectory,
     extractArchive,
     getSettings,
     hexPreview,
@@ -392,7 +392,7 @@
           return;
         }
         if (binaryChoice === "open") {
-          void openExternal(entry.path);
+          void requestOpenExternal(entry.path, entry.name);
           closePreview();
           return;
         }
@@ -610,10 +610,24 @@
     }
   }
 
+  /** Открытие с подтверждением для потенциально исполняемых файлов. */
+  async function requestOpenExternal(path: string, name: string) {
+    try {
+      await openExternal(path);
+    } catch (error) {
+      if (String(error).includes("executable-open-needs-confirmation")) {
+        dialogError = null;
+        dialog = { kind: "confirmOpen", entry: { name, path, isDir: false, size: 0, modifiedMs: 0, ext: path.split(".").pop() ?? null, hasSubdirs: false } };
+        return;
+      }
+      dialogError = String(error);
+    }
+  }
+
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
     else if (["rpa", "zip", "7z"].includes(entry.ext ?? "")) openExtractDialog(entry);
-    else void openExternal(entry.path);
+    else void requestOpenExternal(entry.path, entry.name);
   }
 
   function rememberChoice(choice: "open" | "hex") {
@@ -627,7 +641,7 @@
 
   function handleOpen(entry: Entry, remember: boolean) {
     if (remember) rememberChoice("open");
-    void openExternal(entry.path);
+    void requestOpenExternal(entry.path, entry.name);
     closePreview();
   }
 
@@ -802,11 +816,16 @@
     dialogBusy = true;
     dialogError = null;
     try {
-      const created = await createDirectory(`${dialog.parent}/${name}`);
+      const created = await createDir(dialog.parent, name);
       dialog = { kind: "extract", entry: dialog.entry, result: null };
       dialogValue = created;
     } catch (error) {
       dialogError = String(error);
+      // Родитель мог оказаться вне разрешённых корней — предлагаем
+      // выбрать папку нативным диалогом (он разрешает путь).
+      if (String(error).includes("path outside opened folder")) {
+        void browseForDir();
+      }
     } finally {
       dialogBusy = false;
     }
@@ -818,7 +837,12 @@
         directory: true,
         defaultPath: dialogValue,
       });
-      if (typeof selectedPath === "string") dialogValue = selectedPath;
+      if (typeof selectedPath === "string") {
+        // Нативный диалог — жест пользователя: путь разрешается сразу,
+        // чтобы create_dir и распаковка в него работали.
+        const allowed = await allowDialogDir(selectedPath).catch(() => null);
+        dialogValue = allowed ?? selectedPath;
+      }
     } catch (error) {
       dialogError = String(error);
     }
@@ -979,9 +1003,24 @@
     void dialogSubmit();
   }
 
+  /** Подтверждение запуска исполняемого файла из диалога. */
+  async function confirmOpenExternal() {
+    if (dialog?.kind !== "confirmOpen") return;
+    const path = dialog.entry.path;
+    dialog = null;
+    try {
+      await openExternal(path, true);
+    } catch (error) {
+      showNotice(String(error));
+    }
+  }
+
   async function dialogSubmit() {
     if (!dialog) return;
     switch (dialog.kind) {
+      case "confirmOpen":
+        await confirmOpenExternal();
+        break;
       case "extract":
         await runExtract();
         break;
@@ -1555,5 +1594,6 @@
     onrunRename={() => void runRename()}
     onrunNewFolder={() => void runNewFolder()}
     onrunDelete={() => void runDelete()}
+    onconfirmOpen={() => void confirmOpenExternal()}
   />
 {/if}

@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use fastview_core::classify::mime_for_path;
@@ -126,25 +126,12 @@ impl MediaServer {
     }
 }
 
-fn new_token(path: &Path) -> String {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-
-    let mut first = DefaultHasher::new();
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0)
-        .hash(&mut first);
-    path.hash(&mut first);
-    let a = first.finish();
-
-    let mut second = DefaultHasher::new();
-    a.hash(&mut second);
-    std::process::id().hash(&mut second);
-    let b = second.finish();
-
-    format!("{a:016x}{b:016x}")
+/// Токен из CSPRNG: 16 байт → 32 hex-символа. Не зависит от пути и
+/// времени, перебор невозможен.
+fn new_token(_path: &Path) -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).expect("CSPRNG недоступен");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std::io::Result<()> {
@@ -388,5 +375,23 @@ mod tests {
         let a = server.url_for(Path::new("/tmp/a.mp4"));
         let b = server.url_for(Path::new("/tmp/b.mp4"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn tokens_are_csprng_hex() {
+        let server = MediaServer::start().unwrap();
+        let mut tokens = Vec::new();
+        for path in ["/tmp/a.mp4", "/tmp/b.mp4", "/tmp/c.mp4"] {
+            let url = server.url_for(Path::new(path));
+            let token = url.split("/media/").nth(1).unwrap();
+            assert_eq!(token.len(), 32, "токен: {token}");
+            assert!(
+                token.chars().all(|c| c.is_ascii_hexdigit()),
+                "только hex: {token}"
+            );
+            tokens.push(token.to_string());
+        }
+        let unique: std::collections::HashSet<&String> = tokens.iter().collect();
+        assert_eq!(unique.len(), tokens.len(), "токены не повторяются");
     }
 }

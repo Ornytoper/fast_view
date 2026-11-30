@@ -76,6 +76,17 @@ impl AppState {
             .any(|root| path.starts_with(root))
     }
 
+    /// Опасные операции (удаление, переименование, вставка) разрешены
+    /// только внутри текущей папки — так compromised webview не может
+    /// трогать файлы в ранее посещённых местах.
+    pub fn is_in_current(&self, path: &Path) -> bool {
+        self.current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|current| path.starts_with(current))
+    }
+
     /// Запоминает папку, которую сейчас показывает приложение.
     pub fn set_current(&self, path: &Path) {
         *self.current.lock().unwrap() = Some(path.to_path_buf());
@@ -211,6 +222,25 @@ mod tests {
             !state.is_protected(&child),
             "посещённая папка больше не защищена"
         );
+    }
+
+    #[test]
+    fn dangerous_operations_only_inside_current_dir() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = state.allow(tmp.path());
+        let current = root.join("current");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&current).unwrap();
+        std::fs::create_dir(&elsewhere).unwrap();
+
+        state.set_current(&current);
+        assert!(state.is_in_current(&current));
+        assert!(state.is_in_current(&current.join("x.txt")));
+        assert!(!state.is_in_current(&elsewhere), "соседняя папка защищена");
+
+        state.set_current(&root);
+        assert!(state.is_in_current(&elsewhere));
     }
 
     #[test]
