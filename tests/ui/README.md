@@ -1,0 +1,31 @@
+# UI-проверки (Chromium + мок Tauri API)
+
+Стенд собирает сайт приложения (`build/`) с подменой `window.__TAURI_INTERNALS__`
+и гоняет сценарии в настоящем браузере. Нужен `ffmpeg` для тестовых роликов
+(создаются один раз, лежат в `fixtures/`) и Chromium из Playwright.
+
+## Запуск
+
+    npm install                 # playwright-core в devDependencies
+    npm run build               # сайт с последним фронтендом
+    npm run test:ui             # сайт + все проверки
+
+Или по шагам:
+
+    node tests/ui/make-preview.mjs     # собрать стенд в tests/ui/.site
+    node tests/ui/media-test.mjs       # прогнать сценарии
+
+## Переменные
+
+- `CHROME_PATH` — путь к Chromium (по умолчанию — Chromium из Playwright
+  в `~/.cache/ms-playwright`).
+
+## Что проверяется
+
+Навигация (вверх/назад/история), запуск видео (клик/Space/стрелки,
+наведение не запускает), зацикливание коротких клипов, мультивыбор
+(Shift/Ctrl/Ctrl+A), корзина, диалоги (удаление/распаковка/пароль),
+прогресс распаковки, поиск с дебаунсом, AVIF-перекодирование,
+сохранение последней папки.
+
+Сайт пишется в `tests/ui/.site` (в git не попадает).

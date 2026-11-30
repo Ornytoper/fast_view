@@ -579,10 +579,18 @@
     void loadDir(parent);
   }
 
+  /// «Назад» доступно, если есть куда идти по истории или можно подняться
+  /// выше (например, после открытия папки через D-Bus/диск).
+  const canGoBack = $derived(historyIndex > 0 || (!!dir && parentDir(dir) !== dir));
+
   function goBack() {
-    if (historyIndex <= 0) return;
-    historyIndex -= 1;
-    void loadDir(history[historyIndex], undefined, false, "restore");
+    if (historyIndex > 0) {
+      historyIndex -= 1;
+      void loadDir(history[historyIndex], undefined, false, "restore");
+      return;
+    }
+    // История исчерпана, но родитель есть: «Назад» работает как «Вверх».
+    goUp();
   }
 
   function goForward() {
@@ -1343,7 +1351,7 @@
           <button
             class="nav-btn"
             type="button"
-            disabled={historyIndex <= 0}
+            disabled={!canGoBack}
             title={$t("back")}
             onclick={(event) => {
               (event.currentTarget as HTMLElement).blur();

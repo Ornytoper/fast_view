@@ -12,3 +12,5 @@ vite.config.ts.timestamp-*
 /target/
 /fixtures/
 /static/pdfjs/
+
+tests/ui/.site/
