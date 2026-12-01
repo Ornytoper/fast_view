@@ -1035,7 +1035,11 @@ pub async fn network_list_shares(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<Vec<NetworkShare>, String> {
-    state.network().list_shares(&url)
+    // Браузинг — блокирующие внешние команды gio (до десятков секунд).
+    let manager = state.network().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.list_shares(&url))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

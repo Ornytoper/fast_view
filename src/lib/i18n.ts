@@ -94,6 +94,10 @@ const ru: Dictionary = {
   mountedShares: "Подключённые шары",
   unmount: "Отключить",
   unmounted: "Ресурс отключён",
+  sharesTitle: "Доступные шары",
+  backToAddress: "← К адресу",
+  noShares: "Шары не найдены. Введите полный адрес вручную.",
+  invalidUrl: "Некорректный URL",
 };
 
 const en: Dictionary = {
@@ -186,6 +190,10 @@ const en: Dictionary = {
   mountedShares: "Mounted shares",
   unmount: "Disconnect",
   unmounted: "Share disconnected",
+  sharesTitle: "Available shares",
+  backToAddress: "← Back to address",
+  noShares: "No shares found. Enter the full address manually.",
+  invalidUrl: "Invalid URL",
 };
 
 const dictionaries: Record<Locale, Dictionary> = { ru, en };

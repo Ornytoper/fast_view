@@ -20,6 +20,7 @@
     listDir,
     listDrives,
     networkListMounts,
+    networkListShares,
     networkMount,
     networkUnmount,
     openExternal,
@@ -55,6 +56,7 @@
     ExtractProgress,
     ExtractResult,
     MountHandle,
+    NetworkShare,
     SelectModifiers,
     OpenRequest,
     PreviewState,
@@ -124,6 +126,7 @@
   let connectPrefill = $state("");
   let connectBusy = $state(false);
   let connectError = $state<string | null>(null);
+  let connectShares = $state<NetworkShare[] | null>(null);
   let mountedShares = $state<MountHandle[]>([]);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
@@ -807,6 +810,7 @@
   function openConnectDialog(prefill = "") {
     connectPrefill = prefill;
     connectError = null;
+    connectShares = null;
     connectDialogOpen = true;
   }
 
@@ -818,11 +822,37 @@
     readOnly: boolean,
     insecure: boolean,
   ) {
+    // URL без шары (smb://server) — сначала показываем список шар.
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(url);
+    } catch {
+      connectError = String($t("invalidUrl"));
+      return;
+    }
+    if (parsed.pathname === "" || parsed.pathname === "/") {
+      connectBusy = true;
+      connectError = null;
+      try {
+        const shares = await networkListShares(url);
+        connectShares = shares;
+      } catch (e) {
+        const message = String(e);
+        connectError = message.includes("no shares found")
+          ? $t("noShares")
+          : message;
+      } finally {
+        connectBusy = false;
+      }
+      return;
+    }
+
     connectBusy = true;
     connectError = null;
     try {
       const handle = await networkMount(url, { username, domain, password }, { readOnly, insecure });
       connectDialogOpen = false;
+      connectShares = null;
       mountedShares = await networkListMounts();
       await loadDir(handle.mountPoint);
     } catch (e) {
@@ -1701,7 +1731,13 @@
   <ConnectServerDialog
     busy={connectBusy}
     error={connectError}
+    initialUrl={connectPrefill}
+    shares={connectShares}
     onclose={() => (connectDialogOpen = false)}
+    onback={() => {
+      connectShares = null;
+      connectError = null;
+    }}
     onsubmit={(url, username, domain, password, readOnly, insecure) =>
       void handleConnect(url, username, domain, password, readOnly, insecure)}
   />

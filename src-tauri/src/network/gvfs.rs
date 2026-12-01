@@ -12,6 +12,8 @@ use super::uri::{gvfs_base, possible_mount_points};
 /// Монтирование не должно висеть вечно: если gvfs просит пароль
 /// интерактивно (D-Bus-диалог), gio может заблокироваться навсегда.
 const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Браузинг шары сервера тоже ограничен по времени.
+const BROWSE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Точка монтирования появляется в FUSE не мгновенно после `gio mount`.
 const MOUNT_POINT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -48,7 +50,11 @@ impl NetworkBackend for GvfsBackend {
         }
         cmd.arg(&mount_url);
 
-        let output = run_gio_mount(&mut cmd, &creds)?;
+        let output = run_gio_command(
+            &mut cmd,
+            creds.password.as_deref().filter(|p| !p.is_empty()),
+            MOUNT_TIMEOUT,
+        )?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -87,10 +93,60 @@ impl NetworkBackend for GvfsBackend {
         Ok(())
     }
 
-    fn list_shares(&self, _url: &Url) -> Result<Vec<NetworkShare>, String> {
-        // MVP: перечисление шар через GVfs требует дополнительной работы
-        // (монтирование корня сервера и чтение каталога). Реализуем позже.
-        Ok(Vec::new())
+    fn list_shares(&self, url: &Url) -> Result<Vec<NetworkShare>, String> {
+        if !gio_available() {
+            return Err("GVfs is not available: install gvfs and gio".into());
+        }
+
+        // Браузинг: монтируем корень сервера (smb://server/), затем читаем
+        // его каталог — каждая запись там это шара.
+        let server = super::uri::server_url(url)?;
+        let mut mount_error: Option<String> = None;
+        let mut mount_cmd = Command::new("gio");
+        mount_cmd.arg("mount").arg(server.as_str());
+        if let Ok(output) = run_gio_command(&mut mount_cmd, None, MOUNT_TIMEOUT)
+            && !output.status.success()
+        {
+            mount_error = Some(String::from_utf8_lossy(&output.stderr).trim().into());
+        }
+
+        // Список шар: полный URI на каждую (-u) вместе со скрытыми (-h).
+        let mut list_cmd = Command::new("gio");
+        list_cmd.args(["list", "-h", "-u"]).arg(server.as_str());
+        let output = match run_gio_command(&mut list_cmd, None, BROWSE_TIMEOUT) {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                return Err(mount_error.unwrap_or_else(|| {
+                    if stderr.is_empty() {
+                        "gio list failed".into()
+                    } else {
+                        format!("gio list failed: {stderr}")
+                    }
+                }));
+            }
+            Err(error) => {
+                return Err(mount_error.unwrap_or(error));
+            }
+        };
+
+        let text = String::from_utf8_lossy(&output.stdout);
+        let shares = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|share_url| NetworkShare {
+                name: share_display_name(share_url),
+                url: share_url.to_string(),
+            })
+            .collect::<Vec<_>>();
+
+        // gio list на незакрытом/несуществующем может вернуть пустоту —
+        // это ошибка для пользователя, а не пустой список.
+        if shares.is_empty() {
+            return Err("no shares found on the server".into());
+        }
+        Ok(shares)
     }
 }
 
@@ -102,6 +158,45 @@ fn gio_available() -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// Человекочитаемое имя шары из её URI: последний сегмент пути.
+fn share_display_name(share_url: &str) -> String {
+    let segment = share_url
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or("");
+    if segment.is_empty() {
+        return share_url.to_string();
+    }
+    let decoded = percent_decode(segment);
+    if decoded.is_empty() {
+        share_url.to_string()
+    } else {
+        decoded
+    }
+}
+
+/// Простой percent-декодер без внешних зависимостей: `%XX` → байт.
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && let Some(hex) = bytes.get(index + 1..index + 3)
+            && let Ok(text) = std::str::from_utf8(hex)
+            && let Ok(byte) = u8::from_str_radix(text, 16)
+        {
+            out.push(byte);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| value.to_string())
 }
 
 /// Встраивает username/domain в URL без пароля.
@@ -123,15 +218,14 @@ fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
     format!("{scheme}://{auth}{host}{path}")
 }
 
-/// Запускает `gio mount` с таймаутом; пароль подаётся в stdin при запросе.
+/// Запускает gio-команду с таймаутом; пароль подаётся в stdin при запросе.
 /// (У gio CLI нет опции для пароля: если gvfs откроет интерактивный D-Bus
 /// диалог, stdin-подход может не сработать — тогда сработает таймаут.)
-fn run_gio_mount(
+fn run_gio_command(
     cmd: &mut Command,
-    creds: &NetworkCredentials,
+    password: Option<&str>,
+    timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let password = creds.password.as_deref().filter(|p| !p.is_empty());
-
     let mut child = cmd
         .stdin(if password.is_some() {
             Stdio::piped()
@@ -141,7 +235,7 @@ fn run_gio_mount(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("gio mount failed: {e}"))?;
+        .map_err(|e| format!("gio failed: {e}"))?;
 
     if let Some(password) = password {
         // GVfs обычно запрашивает пароль через stderr/stdout.
@@ -156,21 +250,18 @@ fn run_gio_mount(
 
     let started = std::time::Instant::now();
     loop {
-        match child
-            .try_wait()
-            .map_err(|e| format!("gio mount failed: {e}"))?
-        {
+        match child.try_wait().map_err(|e| format!("gio failed: {e}"))? {
             Some(_) => {
                 return child
                     .wait_with_output()
-                    .map_err(|e| format!("gio mount failed: {e}"));
+                    .map_err(|e| format!("gio failed: {e}"));
             }
-            None if started.elapsed() >= MOUNT_TIMEOUT => {
+            None if started.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "gio mount did not finish in {} seconds (interactive password prompt?)",
-                    MOUNT_TIMEOUT.as_secs()
+                    "gio did not finish in {} seconds (interactive password prompt?)",
+                    timeout.as_secs()
                 ));
             }
             None => std::thread::sleep(Duration::from_millis(50)),
