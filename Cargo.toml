@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "src-tauri"]
 
 [workspace.package]
-version = "1.21.2"
+version = "1.21.3"
 edition = "2024"
 license = "GPL-2.0-only"
 # Минимальная поддерживаемая версия Rust: edition 2024 и resolver 3 требуют
