@@ -15,10 +15,7 @@ const CONTENT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-sr
 /// Политика для HTML (отдельный набор: iframe со своим sandbox).
 const HTML_CSP: &str =
     "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
-/// Запретить кросс-происхождение для всего, что отдаёт протокол.
-const RESOURCE_POLICY: &str = "same-origin";
-const CORP_HEADER: header::HeaderName =
-    header::HeaderName::from_static("cross-origin-resource-policy");
+
 use tauri::{AppHandle, Manager};
 
 use fastview_core::classify::mime_for_path;
@@ -277,7 +274,6 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                 .status(StatusCode::OK)
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "private, max-age=300")
-                .header(CORP_HEADER, RESOURCE_POLICY)
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(data)
@@ -307,7 +303,6 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                     .header(header::CONTENT_TYPE, &mime)
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                    .header(CORP_HEADER, RESOURCE_POLICY)
                     .header(
                         header::CONTENT_RANGE,
                         format!("bytes {start}-{end}/{}", meta.len()),
@@ -328,7 +323,7 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
     file_response(mime, data)
 }
 
-/// Полный ответ с файлом (без Range): CSP для активных типов, CORP для всех.
+/// Полный ответ с файлом (без Range): CSP для активных типов.
 fn file_response(mime: String, data: Vec<u8>) -> Response<Vec<u8>> {
     let builder = Response::builder()
         .status(StatusCode::OK)
@@ -336,7 +331,6 @@ fn file_response(mime: String, data: Vec<u8>) -> Response<Vec<u8>> {
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
-        .header(CORP_HEADER, RESOURCE_POLICY)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     apply_content_policy(builder, &mime).body(data).unwrap()
 }
@@ -429,17 +423,13 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .header(CORP_HEADER, RESOURCE_POLICY)
         .body(message.as_bytes().to_vec())
         .unwrap()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CONTENT_CSP, CORP_HEADER, HTML_CSP, RESOURCE_POLICY, ThumbCache, evict_thumbs,
-        file_response, thumbnail,
-    };
+    use super::{CONTENT_CSP, HTML_CSP, ThumbCache, evict_thumbs, file_response, thumbnail};
     use tauri::http::header;
 
     #[test]
@@ -458,23 +448,16 @@ mod tests {
                     CONTENT_CSP
                 }
             );
-            assert_eq!(
-                response.headers().get(CORP_HEADER).unwrap(),
-                RESOURCE_POLICY
-            );
         }
 
-        // Пассивные типы — без CSP, но с CORP.
+        // Пассивные типы (png, webp, видео) — без CSP: они загружаются
+        // <img>/<video> из документа приложения.
         let response = file_response("image/png".into(), Vec::new());
         assert!(
             response
                 .headers()
                 .get(header::CONTENT_SECURITY_POLICY)
                 .is_none()
-        );
-        assert_eq!(
-            response.headers().get(CORP_HEADER).unwrap(),
-            RESOURCE_POLICY
         );
     }
 
