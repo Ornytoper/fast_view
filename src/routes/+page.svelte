@@ -6,6 +6,7 @@
   import Breadcrumbs from "$lib/Breadcrumbs.svelte";
   import FileList from "$lib/FileList.svelte";
   import ContextMenu from "$lib/ContextMenu.svelte";
+  import ConnectServerDialog from "$lib/ConnectServerDialog.svelte";
   import Dialogs from "$lib/Dialogs.svelte";
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
@@ -18,6 +19,10 @@
     hexPreview,
     listDir,
     listDrives,
+    networkListMounts,
+    networkListShares,
+    networkMount,
+    networkUnmount,
     openExternal,
     pastePaths,
     prefetch,
@@ -50,6 +55,9 @@
     DriveInfo,
     ExtractProgress,
     ExtractResult,
+    MountHandle,
+    NetworkShare,
+    NetworkFavorite,
     SelectModifiers,
     OpenRequest,
     PreviewState,
@@ -117,6 +125,14 @@
   let dialogError = $state<string | null>(null);
   let dialogBusy = $state(false);
   let extractProgress = $state<ExtractProgress | null>(null);
+
+  let connectDialogOpen = $state(false);
+  let connectPrefill = $state("");
+  let connectBusy = $state(false);
+  let connectError = $state<string | null>(null);
+  let connectShares = $state<NetworkShare[] | null>(null);
+  let mountedShares = $state<MountHandle[]>([]);
+  let networkFavorites = $state<NetworkFavorite[]>([]);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -210,6 +226,7 @@
     lastExtractDir = config.lastExtractDir ?? "";
     hoverAutoplay = config.hoverAutoplay ?? true;
     allowedExtractDirs = config.allowedExtractDirs ?? [];
+    networkFavorites = config.networkFavorites ?? [];
     locale.set(
       config.locale === "ru" || config.locale === "en"
         ? config.locale
@@ -230,6 +247,7 @@
         lastExtractDir,
         hoverAutoplay,
         lastDir: dir,
+        networkFavorites,
         allowedExtractDirs,
       }).catch(() => {});
     }, 200);
@@ -656,6 +674,14 @@
   }
 
   async function handleOpenRequest(request: OpenRequest) {
+    // Сетевые адреса (smb://...) не открываются напрямую: показываем
+    // диалог подключения с подставленным адресом (как «Подключение к
+    // серверу» в Finder); уже смонтированную шару открываем по пути.
+    if (request.isNetwork) {
+      openConnectDialog(request.path);
+      return;
+    }
+
     const targetDir = request.isDir ? request.path : parentDir(request.path);
 
     // Папка уже открыта: не перечитываем её. В каталоге с 12k файлов
@@ -790,6 +816,128 @@
     };
   }
 
+  function openConnectDialog(prefill = "") {
+    connectPrefill = prefill;
+    connectError = null;
+    connectShares = null;
+    connectDialogOpen = true;
+  }
+
+  async function handleConnect(
+    url: string,
+    username: string,
+    domain: string,
+    password: string,
+    readOnly: boolean,
+    insecure: boolean,
+  ) {
+    // URL без шары (smb://server) — сначала показываем список шар.
+    let parsed: URL | null = null;
+    try {
+      parsed = new URL(url);
+    } catch {
+      connectError = String($t("invalidUrl"));
+      return;
+    }
+    if (parsed.pathname === "" || parsed.pathname === "/") {
+      connectBusy = true;
+      connectError = null;
+      try {
+        const shares = await networkListShares(url);
+        connectShares = shares;
+      } catch (e) {
+        const message = String(e);
+        connectError = message.includes("no shares found")
+          ? $t("noShares")
+          : message;
+      } finally {
+        connectBusy = false;
+      }
+      return;
+    }
+
+    connectBusy = true;
+    connectError = null;
+    try {
+      const handle = await networkMount(url, { username, domain, password }, { readOnly, insecure });
+      connectDialogOpen = false;
+      connectShares = null;
+      addNetworkFavorite(url, username, domain, readOnly, insecure);
+      mountedShares = await networkListMounts();
+      await loadDir(handle.mountPoint);
+    } catch (e) {
+      connectError = String(e);
+    } finally {
+      connectBusy = false;
+    }
+  }
+
+  /// Успешное подключение запоминается в избранном (без пароля).
+  function addNetworkFavorite(
+    url: string,
+    username: string,
+    domain: string,
+    readOnly: boolean,
+    insecure: boolean,
+  ) {
+    const id = networkFavoriteId(url, username);
+    if (networkFavorites.some((favorite) => favorite.id === id)) return;
+    const parsed = new URL(url);
+    const host = parsed.host;
+    const share = parsed.pathname.replace(/^\//, "").split("/")[0] || "";
+    networkFavorites = [
+      ...networkFavorites,
+      {
+        id,
+        displayName: share ? `${share} on ${host}` : host,
+        url,
+        username: username || undefined,
+        domain: domain || undefined,
+        options: { readOnly, insecure },
+      },
+    ];
+    persistSettings();
+  }
+
+  function removeNetworkFavorite(id: string) {
+    networkFavorites = networkFavorites.filter((favorite) => favorite.id !== id);
+    persistSettings();
+  }
+
+  function connectFavorite(favorite: NetworkFavorite) {
+    void handleConnect(
+      favorite.url,
+      favorite.username ?? "",
+      favorite.domain ?? "",
+      "",
+      favorite.options.readOnly,
+      favorite.options.insecure,
+    );
+  }
+
+  /// Стабильный id избранного: url + пользователь.
+  function networkFavoriteId(url: string, username: string): string {
+    const input = `${url}|${username}`;
+    let hash = 5381;
+    for (let index = 0; index < input.length; index++) {
+      hash = ((hash << 5) + hash + input.charCodeAt(index)) >>> 0;
+    }
+    return hash.toString(16).padStart(8, "0");
+  }
+
+  async function handleUnmount(id: string) {
+    try {
+      await networkUnmount(id);
+      mountedShares = await networkListMounts();
+      showNotice($t("unmounted"));
+      // Если открытая папка была внутри отключённой шары, список обновится
+      // сам на следующей навигации; принудительно перечитываем текущую.
+      await refresh();
+    } catch (e) {
+      showNotice(String(e));
+    }
+  }
+
   function openExtractDialog(entry: Entry) {
     menu = null;
     dialogError = null;
@@ -844,8 +992,7 @@
       });
       if (typeof selectedPath === "string") {
         // Нативный диалог — жест пользователя: путь разрешается сразу,
-        // чтобы create_dir и распаковка в него работали. Разрешение
-        // сохраняется в настройках и действует после перезапуска.
+        // чтобы create_dir и распаковка в него работали.
         const allowed = await allowDialogDir(selectedPath).catch(() => null);
         if (allowed) {
           dialogValue = allowed;
@@ -885,12 +1032,7 @@
       void refresh();
     } catch (error) {
       const message = String(error);
-      if (message.includes("вне разрешённых корней")) {
-        // Назначение не разрешено: сразу открываем «Обзор…» с текущим
-        // путём — выбор в диалоге разрешает его.
-        dialogError = `${message} — открыли диалог выбора`;
-        void browseForDir();
-      } else if (message === "archive-password-required") {
+      if (message === "archive-password-required") {
         // Архив зашифрован: показываем поле пароля в том же диалоге.
         passwordRequired = true;
         passwordError = null;
@@ -1119,6 +1261,14 @@
         event.preventDefault();
         dialog = null;
         menu = null;
+      }
+      return;
+    }
+
+    if (connectDialogOpen) {
+      if (event.code === "Escape") {
+        event.preventDefault();
+        connectDialogOpen = false;
       }
       return;
     }
@@ -1359,6 +1509,10 @@
           getSettings().catch(() => null),
         ]);
         if (config) applySettings(config);
+        // Подключённые шары — для панели в шапке; ошибка не мешает запуску.
+        void networkListMounts()
+          .then((mounts) => (mountedShares = mounts))
+          .catch(() => {});
         // Предки стартовой папки в истории: «Назад» поднимается до корня.
         seedHistory(initial.dir);
         await loadDir(initial.dir, initial.file ?? undefined, initial.openPreview);
@@ -1436,6 +1590,15 @@
             (event.currentTarget as HTMLElement).blur();
             goUp();
           }}>↑</button
+        >
+        <button
+          class="connect"
+          type="button"
+          title={$t("connectServer")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            openConnectDialog();
+          }}>{$t("connectServer")}</button
         >
       </div>
       <div class="tools-row">
@@ -1531,6 +1694,24 @@
           }}>{$locale === "ru" ? "EN" : "RU"}</button
         >
       </div>
+      {#if mountedShares.length > 0}
+        <div class="mounts-row">
+          {#each mountedShares as share (share.id)}
+            <span class="mount-chip" title={share.url}>
+              <span class="mount-name">{share.url}</span>
+              <button
+                type="button"
+                class="mount-eject"
+                title={$t("unmount")}
+                onclick={(event) => {
+                  (event.currentTarget as HTMLElement).blur();
+                  void handleUnmount(share.id);
+                }}>⏏</button
+              >
+            </span>
+          {/each}
+        </div>
+      {/if}
     </header>    <aside class="list-pane">
       {#if listError}
         <p class="error list-error">{listError}</p>
@@ -1614,5 +1795,24 @@
     onrunNewFolder={() => void runNewFolder()}
     onrunDelete={() => void runDelete()}
     onconfirmOpen={() => void confirmOpenExternal()}
+  />
+{/if}
+
+{#if connectDialogOpen}
+  <ConnectServerDialog
+    busy={connectBusy}
+    error={connectError}
+    initialUrl={connectPrefill}
+    shares={connectShares}
+    favorites={networkFavorites}
+    onclose={() => (connectDialogOpen = false)}
+    onback={() => {
+      connectShares = null;
+      connectError = null;
+    }}
+    onpickfavorite={(favorite) => connectFavorite(favorite)}
+    ondeletefavorite={(favorite) => removeNetworkFavorite(favorite.id)}
+    onsubmit={(url, username, domain, password, readOnly, insecure) =>
+      void handleConnect(url, username, domain, password, readOnly, insecure)}
   />
 {/if}

@@ -113,7 +113,7 @@ export type PreviewPayload =
   | PdfPreview
   | UnsupportedPreview;
 
-export type Settings = {
+  export type Settings = {
   sortKey: "name" | "size" | "modified";
   sortDesc: boolean;
   showHidden: boolean;
@@ -124,6 +124,7 @@ export type Settings = {
   lastDir?: string;
   /** Папки, разрешённые для распаковки (подтверждены нативным диалогом). */
   allowedExtractDirs?: string[];
+  networkFavorites?: NetworkFavorite[];
 };
 
 export type ExtractResult = {
@@ -148,6 +149,45 @@ export type OpenRequest = {
   path: string;
   openPreview: boolean;
   isDir: boolean;
+  isNetwork: boolean;
+};
+
+export type NetworkCredentials = {
+  username?: string;
+  domain?: string;
+  password?: string;
+};
+
+export type MountOptions = {
+  readOnly: boolean;
+  insecure: boolean;
+};
+
+export type MountHandle = {
+  id: string;
+  url: string;
+  mountPoint: string;
+  backend: string;
+};
+
+export type NetworkShare = {
+  name: string;
+  url: string;
+};
+
+export type NetworkFavorite = {
+  id: string;
+  displayName: string;
+  url: string;
+  username?: string;
+  domain?: string;
+  options: MountOptions;
+};
+
+export type DiscoveredService = {
+  name: string;
+  scheme: string;
+  url: string;
 };
 
 export type PreviewState =

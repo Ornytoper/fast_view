@@ -17,6 +17,7 @@ use fastview_core::preview_cache::CacheKey;
 use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 
 use crate::cli;
+use crate::network::types::{MountHandle, MountOptions, NetworkCredentials, NetworkShare};
 use crate::office::Office;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -983,11 +984,81 @@ pub fn set_settings(settings: Settings) -> Result<(), String> {
     settings.normalized().save()
 }
 
+#[tauri::command]
+pub fn network_supported_schemes(state: State<'_, AppState>) -> Vec<String> {
+    state
+        .network()
+        .supported_schemes()
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+#[tauri::command]
+pub async fn network_mount(
+    state: State<'_, AppState>,
+    url: String,
+    username: Option<String>,
+    domain: Option<String>,
+    password: Option<String>,
+    options: Option<MountOptions>,
+) -> Result<MountHandle, String> {
+    let creds = NetworkCredentials {
+        username,
+        domain,
+        password,
+    };
+    // Монтирование — блокирующая внешняя команда (до десятков секунд):
+    // не занимаем ею поток async-рантайма.
+    let manager = state.network().clone();
+    let handle = tauri::async_runtime::spawn_blocking(move || {
+        manager.mount(&url, creds, options.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    state.allow_mount(&handle);
+    Ok(handle)
+}
+
+#[tauri::command]
+pub fn network_unmount(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let handle = state.network().get_mount(&id);
+    state.network().unmount(&id)?;
+    if let Some(handle) = handle {
+        state.remove_mount(&handle.mount_point);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn network_list_shares(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<Vec<NetworkShare>, String> {
+    // Браузинг — блокирующие внешние команды gio (до десятков секунд).
+    let manager = state.network().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.list_shares(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn network_list_mounts(state: State<'_, AppState>) -> Vec<MountHandle> {
+    state.network().list_mounts()
+}
+
 /// Превращает путь из drag&drop в запрос на открытие.
+/// Сетевые URI распознаёт без монтирования — фронтенд сам решит,
+/// подключать шару или открыть уже смонтированную.
 #[tauri::command]
 pub fn resolve_path(state: State<'_, AppState>, path: String) -> Result<cli::OpenRequest, String> {
-    let request = cli::OpenRequest::from_path(Path::new(&path), true)
-        .ok_or_else(|| format!("path not found: {path}"))?;
+    let request = if crate::network::is_supported(&path) {
+        cli::OpenRequest::from_url(&path, true)
+            .ok_or_else(|| format!("unsupported network URL: {path}"))?
+    } else {
+        cli::OpenRequest::from_path(Path::new(&path), true)
+            .ok_or_else(|| format!("path not found: {path}"))?
+    };
     if let Some(dir) = request.dir() {
         state.allow(&dir);
     }
@@ -1057,6 +1128,7 @@ mod tests {
             path: tmp.path().join("a.txt").to_string_lossy().into_owned(),
             open_preview: true,
             is_dir: false,
+            is_network: false,
         };
 
         // Аргумент CLI выигрывает у всех.

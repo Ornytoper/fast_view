@@ -9,6 +9,7 @@ pub struct OpenRequest {
     pub path: String,
     pub open_preview: bool,
     pub is_dir: bool,
+    pub is_network: bool,
 }
 
 impl OpenRequest {
@@ -19,15 +20,44 @@ impl OpenRequest {
             path: canonical.to_string_lossy().into_owned(),
             open_preview: open_preview && !is_dir,
             is_dir,
+            is_network: false,
+        })
+    }
+
+    pub fn from_url(url: &str, open_preview: bool) -> Option<Self> {
+        let parsed = url::Url::parse(url).ok()?;
+        if !crate::network::is_supported(url) {
+            return None;
+        }
+        // URL без пути к файлу считаем папкой.
+        let path = parsed.path();
+        let is_dir = path.is_empty() || path.ends_with('/');
+        Some(Self {
+            path: url.to_string(),
+            open_preview: open_preview && !is_dir,
+            is_dir,
+            is_network: true,
         })
     }
 
     pub fn dir(&self) -> Option<PathBuf> {
+        if self.is_network {
+            return None;
+        }
         let path = PathBuf::from(&self.path);
         if self.is_dir {
             Some(path)
         } else {
             path.parent().map(Path::to_path_buf)
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn network_url(&self) -> Option<&str> {
+        if self.is_network {
+            Some(&self.path)
+        } else {
+            None
         }
     }
 }
@@ -40,23 +70,32 @@ pub fn daemon_mode(args: &[String]) -> bool {
 }
 
 /// `fastview [--preview] <path>`; неизвестные флаги пропускаются.
+/// Сетевые URI (smb://...) распознаются без попытки canonicalize.
 pub fn parse_target(args: &[String]) -> Option<OpenRequest> {
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--preview" => {
                 let value = iter.next()?;
-                return OpenRequest::from_path(Path::new(value), true);
+                return resolve_target(value, true);
             }
             "--" => {
                 let value = iter.next()?;
-                return OpenRequest::from_path(Path::new(value), false);
+                return resolve_target(value, false);
             }
             flag if flag.starts_with('-') => continue,
-            value => return OpenRequest::from_path(Path::new(value), false),
+            value => return resolve_target(value, false),
         }
     }
     None
+}
+
+fn resolve_target(value: &str, open_preview: bool) -> Option<OpenRequest> {
+    if crate::network::is_supported(value) {
+        OpenRequest::from_url(value, open_preview)
+    } else {
+        OpenRequest::from_path(Path::new(value), open_preview)
+    }
 }
 
 #[cfg(test)]
