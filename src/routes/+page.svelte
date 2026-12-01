@@ -97,6 +97,18 @@
   /// Папки, подтверждённые нативным диалогом: бэкенд хранит их
   /// зашифрованными, чтобы «Распаковать» работал и после перезапуска.
   let allowedExtractDirs = $state<string[]>([]);
+
+  /// Разрешён ли путь для распаковки в этой сессии: поддерево папки
+  /// на экране или корень, восстановленный из зашифрованного блоба.
+  function extractPathAllowed(path: string): boolean {
+    if (!path) return false;
+    if (allowedExtractDirs.some((root) => path === root || path.startsWith(`${root}/`))) {
+      return true;
+    }
+    // Внутри папки на экране распаковка разрешена всегда.
+    const current = dir.endsWith("/") ? dir : `${dir}/`;
+    return path === dir || path.startsWith(current);
+  }
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   // Диски Windows: на других ОС список пуст, селектор не рисуется.
   let drives = $state<DriveInfo[]>([]);
@@ -1020,7 +1032,11 @@
     passwordRequired = false;
     passwordError = null;
     const stem = entry.name.replace(/\.[^.]+$/, "");
-    dialogValue = lastExtractDir || `${parentDir(entry.path)}/${stem}`;
+    // Прошлый путь подставляем, только если он разрешён в этой сессии
+    // (восстановлен из зашифрованного блоба или внутри текущей папки):
+    // иначе «Распаковать» сразу даёт ошибку вместо работы.
+    const remembered = extractPathAllowed(lastExtractDir) ? lastExtractDir : "";
+    dialogValue = remembered || `${parentDir(entry.path)}/${stem}`;
     dialog = { kind: "extract", entry, result: null };
   }
 
