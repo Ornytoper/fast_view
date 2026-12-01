@@ -27,12 +27,6 @@ use crate::paths::safe_relative;
 const HCPK_HEADER_LEN: u64 = 60;
 const MAX_DIR_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_ENTRIES: u32 = 1_000_000;
-/// Ключ HCPK v1, используемый движком игры. Если он не подходит,
-/// пользователь может передать другой ключ в поле «Пароль».
-const HCPK_DEFAULT_KEY: [u8; 32] = [
-    0xb4, 0xcf, 0x59, 0x6c, 0xf6, 0xd6, 0xed, 0x20, 0x5b, 0x8f, 0x72, 0x6c, 0xc9, 0x33, 0x91, 0x97,
-    0x12, 0x95, 0x08, 0xd0, 0xab, 0xb2, 0x7a, 0xc6, 0x9b, 0xef, 0xe3, 0x8d, 0xf3, 0x3d, 0xc0, 0xf8,
-];
 
 #[derive(Debug, Clone)]
 struct PckFile {
@@ -264,7 +258,12 @@ fn open_hcpk(file: &mut File, len: u64, password: Option<&str>) -> Result<PckArc
     }
 
     let custom_key = password.map(parse_hex_key).transpose()?;
-    let key = custom_key.unwrap_or(HCPK_DEFAULT_KEY);
+    // Ключ берётся из пароля пользователя, иначе — из конфигурации
+    // (keys.json/env). Если его нет вовсе — запрашиваем пароль.
+    let key = match custom_key {
+        Some(key) => key,
+        None => crate::keys::hcpk().ok_or_else(|| PASSWORD_REQUIRED.to_string())?,
+    };
     let mut encrypted = vec![0u8; aligned as usize];
     file.seek(SeekFrom::Start(dir_offset))
         .map_err(|e| e.to_string())?;
@@ -539,6 +538,10 @@ mod tests {
     use aes::cipher::{BlockEncrypt, KeyInit};
     use std::fs;
 
+    /// Тестовый ключ: в репозитории ключевого материала нет, конфигурация
+    /// задаётся через `keys::set_hcpk`.
+    const TEST_KEY: [u8; 32] = [0x5a; 32];
+
     fn put32(data: &mut Vec<u8>, value: u32) {
         data.extend(value.to_le_bytes());
     }
@@ -578,7 +581,7 @@ mod tests {
             let offset = HCPK_HEADER_LEN + blobs.len() as u64;
             offsets.push(offset);
             blobs.extend(file_iv);
-            blobs.extend(encrypt_cbc(&HCPK_DEFAULT_KEY, &file_iv, content));
+            blobs.extend(encrypt_cbc(&TEST_KEY, &file_iv, content));
         }
 
         let dir_offset = HCPK_HEADER_LEN + blobs.len() as u64;
@@ -606,7 +609,7 @@ mod tests {
         }
 
         let dir_iv = [0x22u8; 16];
-        let encrypted_dir = encrypt_cbc(&HCPK_DEFAULT_KEY, &dir_iv, &dir);
+        let encrypted_dir = encrypt_cbc(&TEST_KEY, &dir_iv, &dir);
 
         let mut out = Vec::new();
         out.extend(b"HCPK");
@@ -655,6 +658,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, false);
+        crate::keys::set_hcpk(Some(TEST_KEY));
 
         let listing = list(&pack).unwrap();
         assert!(listing.format.starts_with("HCPK 4.4.7"));
@@ -675,6 +679,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, true);
+        crate::keys::set_hcpk(Some(TEST_KEY));
 
         // Через общий `extract`: он удаляет частичные файлы при ошибке.
         let error = crate::archive_extract::extract(&pack, &tmp.path().join("out")).unwrap_err();
@@ -693,6 +698,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, false);
+        crate::keys::set_hcpk(None); // ключ не задан: ожидаем запрос пароля
 
         let error = extract_with_password(
             &pack,

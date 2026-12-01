@@ -94,9 +94,6 @@
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastExtractDir = $state("");
   let hoverAutoplay = $state(true);
-  /// Папки, подтверждённые нативным диалогом: живут в настройках,
-  /// чтобы «Распаковать» работал и после перезапуска.
-  let allowedExtractDirs = $state<string[]>([]);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   // Диски Windows: на других ОС список пуст, селектор не рисуется.
   let drives = $state<DriveInfo[]>([]);
@@ -148,16 +145,22 @@
   /// Шаг PgUp/PgDn по списку файлов, когда превью закрыто.
   const PAGE_STEP = 10;
 
-  function readBinaryChoice(): "open" | "hex" | null {
+  function readBinaryChoice(): Record<string, "open" | "hex"> {
     try {
       const value = sessionStorage.getItem(BINARY_CHOICE_KEY);
-      return value === "open" || value === "hex" ? value : null;
+      if (!value) return {};
+      const parsed: unknown = JSON.parse(value);
+      return typeof parsed === "object" && parsed !== null
+        ? (parsed as Record<string, "open" | "hex">)
+        : {};
     } catch {
-      return null;
+      return {};
     }
   }
 
-  let binaryChoice = $state<"open" | "hex" | null>(readBinaryChoice());
+  /// «Запомнить выбор» живёт по расширению: подтверждение для одного
+  /// бинарного файла не должно сниматься с остальных типов.
+  let binaryChoice = $state<Record<string, "open" | "hex">>(readBinaryChoice());
 
   function visible(list: Entry[]): Entry[] {
     const base = showHidden
@@ -239,7 +242,6 @@
     localePref = config.locale;
     lastExtractDir = config.lastExtractDir ?? "";
     hoverAutoplay = config.hoverAutoplay ?? true;
-    allowedExtractDirs = config.allowedExtractDirs ?? [];
     networkFavorites = config.networkFavorites ?? [];
     locale.set(
       config.locale === "ru" || config.locale === "en"
@@ -262,7 +264,6 @@
         hoverAutoplay,
         lastDir: dir,
         networkFavorites,
-        allowedExtractDirs,
       }).catch(() => {});
     }, 200);
   }
@@ -430,11 +431,12 @@
       const payload = await fetchPreview(entry.path);
       if (id !== previewRequestId) return;
       if (payload.kind === "unsupported" && payload.binary) {
-        if (binaryChoice === "hex") {
+        const remembered = binaryChoice[entry.ext ?? ""];
+        if (remembered === "hex") {
           await openHexFor(entry);
           return;
         }
-        if (binaryChoice === "open") {
+        if (remembered === "open") {
           void requestOpenExternal(entry.path, entry.name);
           closePreview();
           return;
@@ -673,23 +675,24 @@
     else void requestOpenExternal(entry.path, entry.name);
   }
 
-  function rememberChoice(choice: "open" | "hex") {
-    binaryChoice = choice;
+  function rememberChoice(choice: "open" | "hex", entry: Entry) {
+    const next = { ...binaryChoice, [entry.ext ?? ""]: choice };
+    binaryChoice = next;
     try {
-      sessionStorage.setItem(BINARY_CHOICE_KEY, choice);
+      sessionStorage.setItem(BINARY_CHOICE_KEY, JSON.stringify(next));
     } catch {
       // sessionStorage может быть недоступен — выбор всё равно живёт в памяти.
     }
   }
 
   function handleOpen(entry: Entry, remember: boolean) {
-    if (remember) rememberChoice("open");
+    if (remember) rememberChoice("open", entry);
     void requestOpenExternal(entry.path, entry.name);
     closePreview();
   }
 
   function handleHex(entry: Entry, remember: boolean) {
-    if (remember) rememberChoice("hex");
+    if (remember) rememberChoice("hex", entry);
     void openHexFor(entry);
   }
 
@@ -1057,17 +1060,9 @@
       });
       if (typeof selectedPath === "string") {
         // Нативный диалог — жест пользователя: путь разрешается сразу,
-        // чтобы create_dir и распаковка в него работали.
+        // но только до конца сессии (в настройках не сохраняется).
         const allowed = await allowDialogDir(selectedPath).catch(() => null);
-        if (allowed) {
-          dialogValue = allowed;
-          if (!allowedExtractDirs.includes(allowed)) {
-            allowedExtractDirs = [...allowedExtractDirs, allowed];
-            persistSettings();
-          }
-        } else {
-          dialogValue = selectedPath;
-        }
+        dialogValue = allowed ?? selectedPath;
       }
     } catch (error) {
       dialogError = String(error);

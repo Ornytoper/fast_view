@@ -30,10 +30,6 @@ pub struct Settings {
     /// принципиально; имя пользователя и домен хранятся в открытом виде —
     /// это метаданные, а не секрет.
     pub network_favorites: Vec<NetworkFavorite>,
-    /// Папки, выбранные пользователем в нативном диалоге для распаковки:
-    /// сохраняются и разрешаются при следующем запуске.
-    #[serde(default)]
-    pub allowed_extract_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -48,7 +44,6 @@ impl Default for Settings {
             hover_autoplay: true,
             last_dir: String::new(),
             network_favorites: Vec::new(),
-            allowed_extract_dirs: Vec::new(),
         }
     }
 }
@@ -100,7 +95,7 @@ impl Settings {
     }
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     // На Linux XDG-переменные остаются приоритетом; на macOS/Windows
     // используются платформенные каталоги (~/Library/Application Support,
     // %APPDATA%).
@@ -129,7 +124,6 @@ mod tests {
             hover_autoplay: false,
             last_dir: "/tmp/in".into(),
             network_favorites: Vec::new(),
-            allowed_extract_dirs: Vec::new(),
         };
         settings.save_to(&path).unwrap();
 
@@ -156,7 +150,6 @@ mod tests {
             hover_autoplay: true,
             last_dir: String::new(),
             network_favorites: Vec::new(),
-            allowed_extract_dirs: Vec::new(),
         }
         .normalized();
 

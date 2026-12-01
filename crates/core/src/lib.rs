@@ -1,6 +1,7 @@
 pub mod archive_extract;
 pub mod classify;
 pub mod formats;
+pub mod keys;
 pub mod listing;
 pub mod officetext;
 pub mod paths;

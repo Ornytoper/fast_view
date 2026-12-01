@@ -72,6 +72,11 @@ impl AppState {
     }
 
     pub fn is_allowed(&self, path: &Path) -> bool {
+        // Папка на экране и её поддерево всегда разрешены: пользователь
+        // видит их в интерфейсе.
+        if self.is_in_current(path) {
+            return true;
+        }
         self.roots
             .lock()
             .unwrap()
@@ -81,15 +86,24 @@ impl AppState {
 
     /// Ближайший разрешённый предок пути (включая сам путь, если он корень).
     /// Используется, чтобы ограничить поиск вспомогательных файлов
-    /// (например, `System.json`) поддеревом разрешённых корней.
+    /// (например, `System.json`) разрешённым поддеревом.
     pub fn deepest_allowed_ancestor(&self, path: &Path) -> Option<PathBuf> {
-        self.roots
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|root| path.starts_with(root))
-            .max_by_key(|root| root.components().count())
-            .cloned()
+        // Порядок блокировок везде одинаковый: сначала `current`, потом
+        // `roots` (иначе возможен дедлок с `is_allowed`).
+        let current = self.current.lock().unwrap().clone();
+        let roots = self.roots.lock().unwrap();
+        let mut best: Option<&PathBuf> = None;
+        for root in roots.iter().chain(current.iter()) {
+            if !path.starts_with(root) {
+                continue;
+            }
+            let deeper =
+                best.is_none_or(|best| root.components().count() > best.components().count());
+            if deeper {
+                best = Some(root);
+            }
+        }
+        best.cloned()
     }
 
     /// Опасные операции (удаление, переименование, вставка) разрешены
@@ -295,5 +309,39 @@ mod tests {
         assert!(state.is_allowed(&root));
         assert!(state.is_allowed(&child));
         assert!(!state.is_allowed(Path::new("/definitely/not/allowed")));
+    }
+
+    #[test]
+    fn current_subtree_is_previewable_without_whitelist() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(
+            !state.is_allowed(tmp.path()),
+            "до навигации посторонняя папка не разрешена"
+        );
+
+        // Навигация делает папку текущей — её поддерево можно показывать.
+        state.set_current(tmp.path());
+        assert!(state.is_allowed(tmp.path()));
+        assert!(state.is_allowed(&tmp.path().join("file.txt")));
+        assert!(
+            !state.is_allowed(&tmp.path().parent().unwrap().join("elsewhere")),
+            "соседняя папка остаётся неразрешённой"
+        );
+    }
+
+    #[test]
+    fn deepest_allowed_ancestor_prefers_current() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let child = tmp.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+
+        state.set_current(&child);
+        assert_eq!(state.deepest_allowed_ancestor(&child), Some(child.clone()));
+        assert_eq!(
+            state.deepest_allowed_ancestor(&child.join("file.txt")),
+            Some(child)
+        );
     }
 }

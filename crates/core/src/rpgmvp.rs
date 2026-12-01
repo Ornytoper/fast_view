@@ -14,11 +14,6 @@ use crate::classify::extension;
 const HEADER: [u8; 16] = [
     0x52, 0x50, 0x47, 0x4d, 0x56, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
-/// Ключ `d41d8cd98f00b204e9800998ecf8427e` — распространённое значение
-/// по умолчанию; используется, если рядом нет `System.json`.
-const DEFAULT_KEY: [u8; 16] = [
-    0xd4, 0x1d, 0x8c, 0xd9, 0x8f, 0x00, 0xb2, 0x04, 0xe9, 0x80, 0x09, 0x98, 0xec, 0xf8, 0x42, 0x7e,
-];
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Ограничение на размер `.rpgmvp`: превью не должно читать гигантские
 /// файлы в память. Совпадает с лимитом инлайн-изображений в протоколе.
@@ -49,7 +44,11 @@ pub fn decode(path: &Path, search_root: Option<&Path>) -> Result<Vec<u8>, String
         return Err("RPG Maker MV: неверный заголовок".into());
     }
 
-    let key = key_for(path, search_root).unwrap_or(DEFAULT_KEY);
+    // Ключ: System.json конкретной игры, иначе — конфигурация приложения.
+    // Если его нет совсем, превью невозможно: сообщаем об этом.
+    let key = key_for(path, search_root)
+        .or_else(crate::keys::rpgmvp)
+        .ok_or_else(|| "RPG Maker MV: ключ шифрования не задан".to_string())?;
     let mut png = data[16..].to_vec();
     for (byte, key_byte) in png.iter_mut().zip(key.iter()).take(16) {
         *byte ^= key_byte;
@@ -163,13 +162,30 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_default_key_without_system_json() {
+    fn uses_configured_key_without_system_json() {
+        // Ключ берётся из конфигурации приложения, а не из репозитория.
+        let key: [u8; 16] = [0x7d; 16];
+        crate::keys::set_rpgmvp(Some(key));
+
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("image.rpgmvp");
         let png = sample_png();
-        fs::write(&path, encode(&png, &DEFAULT_KEY)).unwrap();
+        fs::write(&path, encode(&png, &key)).unwrap();
 
         assert_eq!(decode(&path, Some(tmp.path())).unwrap(), png);
+    }
+
+    #[test]
+    fn rejects_missing_key() {
+        crate::keys::set_rpgmvp(None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("image.rpgmvp");
+        let png = sample_png();
+        fs::write(&path, encode(&png, &[0u8; 16])).unwrap();
+
+        let error = decode(&path, Some(tmp.path())).unwrap_err();
+        assert!(error.contains("ключ"), "{error}");
     }
 
     #[test]

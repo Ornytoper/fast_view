@@ -1,6 +1,7 @@
 mod cli;
 mod commands;
 mod dbus;
+mod keys;
 mod media_server;
 mod network;
 mod office;
@@ -140,6 +141,10 @@ fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Ключи шифрования (HCPK, RPG Maker MV) загружаются до любых запросов
+    // превью: из окружения и/или `keys.json` в каталоге настроек.
+    keys::load();
+
     // NVDEC VP9 на некоторых системах создаёт пайплайн, но не выдаёт кадры
     // (readyState=2, currentTime=0). Принудительно используем
     // программный декодер (vp9dec/libvpx или avdec_vp9).
@@ -170,17 +175,6 @@ pub fn run() {
         .manage(DirWatcher::default())
         .setup(|app| {
             dbus::spawn(app.handle().clone());
-
-            // Папки, выбранные пользователем в нативном диалоге, снова
-            // разрешаем: они были подтверждены жестом пользователя.
-            use settings::Settings;
-            for dir in Settings::load().allowed_extract_dirs {
-                let path = std::path::PathBuf::from(&dir);
-                if path.is_dir() {
-                    use tauri::Manager;
-                    app.state::<state::AppState>().allow(&path);
-                }
-            }
 
             #[cfg(target_os = "macos")]
             setup_macos_menu(app.handle())?;

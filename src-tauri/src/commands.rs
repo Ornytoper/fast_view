@@ -187,7 +187,9 @@ pub async fn list_dir(
         return Err(format!("not a directory: {path}"));
     }
 
-    state.allow(&canonical);
+    // Навигация не расширяет whitelist: превью разрешено в поддереве
+    // папки на экране и в корнях, выданных жестами ОС (CLI, D-Bus,
+    // drag&drop, нативный диалог).
     state.set_current(&canonical);
 
     let listed = canonical.clone();
