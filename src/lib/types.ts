@@ -122,6 +122,11 @@ export type PreviewPayload =
   lastExtractDir: string;
   hoverAutoplay: boolean;
   lastDir?: string;
+  /**
+   * Папки, разрешённые для распаковки (подтверждены нативным диалогом);
+   * приходят с бэкенда уже расшифрованными.
+   */
+  allowedExtractDirs?: string[];
   networkFavorites?: NetworkFavorite[];
 };
 

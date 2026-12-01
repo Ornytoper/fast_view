@@ -94,6 +94,9 @@
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastExtractDir = $state("");
   let hoverAutoplay = $state(true);
+  /// Папки, подтверждённые нативным диалогом: бэкенд хранит их
+  /// зашифрованными, чтобы «Распаковать» работал и после перезапуска.
+  let allowedExtractDirs = $state<string[]>([]);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   // Диски Windows: на других ОС список пуст, селектор не рисуется.
   let drives = $state<DriveInfo[]>([]);
@@ -242,6 +245,7 @@
     localePref = config.locale;
     lastExtractDir = config.lastExtractDir ?? "";
     hoverAutoplay = config.hoverAutoplay ?? true;
+    allowedExtractDirs = config.allowedExtractDirs ?? [];
     networkFavorites = config.networkFavorites ?? [];
     locale.set(
       config.locale === "ru" || config.locale === "en"
@@ -264,6 +268,7 @@
         hoverAutoplay,
         lastDir: dir,
         networkFavorites,
+        allowedExtractDirs,
       }).catch(() => {});
     }, 200);
   }
@@ -1059,10 +1064,18 @@
         defaultPath: dialogValue,
       });
       if (typeof selectedPath === "string") {
-        // Нативный диалог — жест пользователя: путь разрешается сразу,
-        // но только до конца сессии (в настройках не сохраняется).
+        // Нативный диалог — жест пользователя: путь разрешается сразу;
+        // бэкенд сохранит его в зашифрованном блобе настроек.
         const allowed = await allowDialogDir(selectedPath).catch(() => null);
-        dialogValue = allowed ?? selectedPath;
+        if (allowed) {
+          dialogValue = allowed;
+          if (!allowedExtractDirs.includes(allowed)) {
+            allowedExtractDirs = [...allowedExtractDirs, allowed];
+            persistSettings();
+          }
+        } else {
+          dialogValue = selectedPath;
+        }
       }
     } catch (error) {
       dialogError = String(error);

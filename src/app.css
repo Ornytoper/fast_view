@@ -1128,6 +1128,17 @@ button {
   outline: none;
 }
 
+/* Путь распаковки только для чтения: выбирается через «Обзор…». */
+.field input[readonly] {
+  cursor: default;
+  color: var(--muted);
+  background: #101317;
+}
+
+.field input[readonly]:focus {
+  border-color: var(--border);
+}
+
 .actions button.danger {
   border-color: #7f1d1d;
   background: #451a1a;

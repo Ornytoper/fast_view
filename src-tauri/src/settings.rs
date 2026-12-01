@@ -3,6 +3,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use aes_gcm::aead::Aead;
+use aes_gcm::aead::generic_array::GenericArray;
+use aes_gcm::{Aes256Gcm, KeyInit};
 use serde::{Deserialize, Serialize};
 
 use crate::network::types::NetworkFavorite;
@@ -13,6 +16,8 @@ pub const MIN_ICON_SIZE: u32 = 16;
 pub const MAX_ICON_SIZE: u32 = 96;
 /// Избранных серверов не больше, чем уместится в диалоге.
 pub const MAX_NETWORK_FAVORITES: usize = 20;
+/// Разрешённых папок распаковки — немного: это подсказки, а не реестр.
+const MAX_ALLOWED_EXTRACT_DIRS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -30,6 +35,12 @@ pub struct Settings {
     /// принципиально; имя пользователя и домен хранятся в открытом виде —
     /// это метаданные, а не секрет.
     pub network_favorites: Vec<NetworkFavorite>,
+    /// Папки, разрешённые нативным диалогом для распаковки. На диск попадает
+    /// только зашифрованный блоб (см. `allowedExtractDirsEnc`); webview
+    /// не может подделать его и может лишь повторно использовать сохранённый
+    /// пользователем.
+    #[serde(default, skip_serializing)]
+    pub allowed_extract_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -44,6 +55,7 @@ impl Default for Settings {
             hover_autoplay: true,
             last_dir: String::new(),
             network_favorites: Vec::new(),
+            allowed_extract_dirs: Vec::new(),
         }
     }
 }
@@ -54,8 +66,24 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Option<Self> {
+        Self::load_with(path, &Self::keys_path())
+    }
+
+    fn load_with(path: &Path, keys_path: &Path) -> Option<Self> {
         let text = fs::read_to_string(path).ok()?;
-        serde_json::from_str(&text).ok().map(Self::normalized)
+        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+
+        // Разрешённые через диалог папки лежат зашифрованными; битый блоб
+        // (или чужой файл) просто не даёт списка.
+        let dirs = value
+            .get("allowedExtractDirsEnc")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|blob| decrypt_dirs(blob, keys_path))
+            .unwrap_or_default();
+
+        let mut settings: Settings = serde_json::from_value(value).ok()?;
+        settings.allowed_extract_dirs = dirs;
+        Some(settings.normalized())
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -63,14 +91,31 @@ impl Settings {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
+        self.save_with(path, &Self::keys_path())
+    }
+
+    fn save_with(&self, path: &Path, keys_path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
 
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut value = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if !self.allowed_extract_dirs.is_empty()
+            && let Some(blob) = encrypt_dirs(&self.allowed_extract_dirs, keys_path)
+        {
+            value["allowedExtractDirsEnc"] = serde_json::Value::String(blob);
+        }
+
+        let json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
         let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
         fs::write(&temporary, json).map_err(|e| e.to_string())?;
         fs::rename(&temporary, path).map_err(|e| e.to_string())
+    }
+
+    /// Файл ключей (`keys.json`): пользовательские ключи форматов плюс
+    /// автогенерируемый `settingsKey` для блоба разрешённых папок.
+    fn keys_path() -> PathBuf {
+        config_dir().join("fastview").join("keys.json")
     }
 
     pub fn normalized(mut self) -> Self {
@@ -83,6 +128,9 @@ impl Settings {
         self.icon_size = self.icon_size.clamp(MIN_ICON_SIZE, MAX_ICON_SIZE);
         if self.network_favorites.len() > MAX_NETWORK_FAVORITES {
             self.network_favorites.truncate(MAX_NETWORK_FAVORITES);
+        }
+        if self.allowed_extract_dirs.len() > MAX_ALLOWED_EXTRACT_DIRS {
+            self.allowed_extract_dirs.truncate(MAX_ALLOWED_EXTRACT_DIRS);
         }
         self.network_favorites.retain(|favorite| {
             crate::network::is_supported(&favorite.url) && !favorite.display_name.is_empty()
@@ -105,6 +153,89 @@ pub(crate) fn config_dir() -> PathBuf {
     dirs::config_dir().unwrap_or_else(std::env::temp_dir)
 }
 
+/// Ключ блоба настроек: генерируется один раз и хранится в `keys.json`.
+///
+/// Это защита приватности (пути не лежат в settings.json открытым текстом),
+/// а не граница против webview: тот и так может читать файлы пользователя
+/// через файловый менеджер (см. ADR 0002, §1).
+fn settings_key(keys_path: &Path) -> Option<[u8; 32]> {
+    let existing: Option<serde_json::Value> = fs::read_to_string(keys_path)
+        .ok()
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .ok()
+        .flatten();
+
+    if let Some(hex) = existing
+        .as_ref()
+        .and_then(|json| json.get("settingsKey"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return from_hex(hex).and_then(|bytes| bytes.try_into().ok());
+    }
+
+    // Файл есть, но не разбирается: в нём могут быть ключи пользователя —
+    // не перезаписываем и ничего не шифруем.
+    if existing.is_none() && fs::exists(keys_path).unwrap_or(false) {
+        return None;
+    }
+
+    let mut key = [0u8; 32];
+    getrandom::getrandom(&mut key).ok()?;
+    let mut json = existing.unwrap_or_else(|| serde_json::json!({}));
+    json["settingsKey"] = serde_json::Value::String(to_hex(&key));
+    if let Some(parent) = keys_path.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    fs::write(keys_path, serde_json::to_string_pretty(&json).ok()?).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(keys_path, fs::Permissions::from_mode(0o600)).ok()?;
+    }
+    Some(key)
+}
+
+/// Шифрует список папок AES-256-GCM: nonce || ciphertext, hex-строкой.
+fn encrypt_dirs(dirs: &[String], keys_path: &Path) -> Option<String> {
+    let key = settings_key(keys_path)?;
+    let cipher = Aes256Gcm::new(GenericArray::from_slice(&key));
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).ok()?;
+    let plain = serde_json::to_string(dirs).ok()?;
+    let ciphertext = cipher
+        .encrypt(GenericArray::from_slice(&nonce), plain.as_bytes())
+        .ok()?;
+    Some(to_hex(&nonce) + &to_hex(&ciphertext))
+}
+
+fn decrypt_dirs(blob: &str, keys_path: &Path) -> Option<Vec<String>> {
+    let bytes = from_hex(blob)?;
+    if bytes.len() < 12 + 16 {
+        return None; // nonce + тег
+    }
+    let key = settings_key(keys_path)?;
+    let cipher = Aes256Gcm::new(GenericArray::from_slice(&key));
+    let plain = cipher
+        .decrypt(GenericArray::from_slice(&bytes[..12]), &bytes[12..])
+        .ok()?;
+    serde_json::from_str(std::str::from_utf8(&plain).ok()?).ok()
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn from_hex(value: &str) -> Option<Vec<u8>> {
+    let value = value.trim();
+    if !value.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..value.len() / 2)
+        .map(|index| u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,10 +255,45 @@ mod tests {
             hover_autoplay: false,
             last_dir: "/tmp/in".into(),
             network_favorites: Vec::new(),
+            allowed_extract_dirs: vec!["/tmp/dest".into()],
         };
-        settings.save_to(&path).unwrap();
+        let keys = tmp.path().join("fastview/keys.json");
+        settings.save_with(&path, &keys).unwrap();
 
-        assert_eq!(Settings::load_from(&path), Some(settings));
+        // В файле настроек путей в открытом виде нет — только зашифрованный
+        // блоб; после чтения список восстанавливается.
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("/tmp/dest"), "{text}");
+        assert!(text.contains("allowedExtractDirsEnc"));
+
+        assert_eq!(Settings::load_with(&path, &keys), Some(settings));
+    }
+
+    #[test]
+    fn settings_key_is_generated_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let keys = tmp.path().join("fastview/keys.json");
+
+        let first = settings_key(&keys).unwrap();
+        let second = settings_key(&keys).unwrap();
+        assert_eq!(first, second, "ключ стабилен между запусками");
+
+        // Чужой/битый keys.json не перезаписывается: шифрование отключается.
+        let foreign = tmp.path().join("foreign.json");
+        fs::write(&foreign, "not json").unwrap();
+        assert_eq!(settings_key(&foreign), None);
+        assert_eq!(fs::read_to_string(&foreign).unwrap(), "not json");
+    }
+
+    #[test]
+    fn broken_blob_yields_no_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"allowedExtractDirsEnc":"zznotahexblob"}"#).unwrap();
+        let keys = tmp.path().join("fastview/keys.json");
+
+        let loaded = Settings::load_with(&path, &keys).unwrap();
+        assert!(loaded.allowed_extract_dirs.is_empty());
     }
 
     #[test]
@@ -150,6 +316,7 @@ mod tests {
             hover_autoplay: true,
             last_dir: String::new(),
             network_favorites: Vec::new(),
+            allowed_extract_dirs: Vec::new(),
         }
         .normalized();
 

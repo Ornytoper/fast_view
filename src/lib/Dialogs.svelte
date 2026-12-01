@@ -130,7 +130,9 @@
         {/if}
         <label class="field"
           >{$t("extractTo")}
-          <input bind:value onkeydown={onkeydown} />
+          <!-- Путь выбирается через «Обзор…»: ручной ввод исключён, чтобы
+               нельзя было указать папку вне разрешённых корней. -->
+          <input readonly title={$t("extractPathHint")} bind:value onkeydown={onkeydown} />
         </label>
         {#if passwordRequired}
           <p class="meta">{$t("passwordHint")}</p>

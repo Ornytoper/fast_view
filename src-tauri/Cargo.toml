@@ -33,6 +33,7 @@ tauri-plugin-dialog = "2"
 trash = "5"
 libc = "0.2"
 zeroize = "1"
+aes-gcm = "0.10"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Перечисление логических дисков для селектора в топ-панели.

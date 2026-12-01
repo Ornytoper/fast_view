@@ -176,6 +176,17 @@ pub fn run() {
         .setup(|app| {
             dbus::spawn(app.handle().clone());
 
+            // Папки, выбранные в нативном диалоге, восстанавливаются из
+            // зашифрованного блоба настроек: webview не может подделать
+            // блоб, только повторно использовать сохранённый пользователем.
+            for dir in settings::Settings::load().allowed_extract_dirs {
+                let path = std::path::PathBuf::from(&dir);
+                if path.is_dir() {
+                    use tauri::Manager;
+                    app.state::<state::AppState>().allow(&path);
+                }
+            }
+
             #[cfg(target_os = "macos")]
             setup_macos_menu(app.handle())?;
 
