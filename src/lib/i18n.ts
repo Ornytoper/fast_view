@@ -99,6 +99,7 @@ const ru: Dictionary = {
   backToAddress: "← К адресу",
   noShares: "Шары не найдены. Введите полный адрес вручную.",
   invalidUrl: "Некорректный URL",
+  staleSelection: "Список изменился — закройте диалог и повторите удаление.",
 };
 
 const en: Dictionary = {
@@ -195,6 +196,7 @@ const en: Dictionary = {
   sharesTitle: "Available shares",
   backToAddress: "← Back to address",
   noShares: "No shares found. Enter the full address manually.",
+  staleSelection: "The listing changed — close the dialog and try again.",
   invalidUrl: "Invalid URL",
 };
 

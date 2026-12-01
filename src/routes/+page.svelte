@@ -133,6 +133,8 @@
   let connectShares = $state<NetworkShare[] | null>(null);
   let mountedShares = $state<MountHandle[]>([]);
   let networkFavorites = $state<NetworkFavorite[]>([]);
+  /// Папка в процессе чтения: список ещё старый, опасные операции заблокированы.
+  let dirLoading = $state(false);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -291,6 +293,10 @@
     listError = null;
     cancelHoverPreload();
     if (previewOpen) closePreview();
+    // Пока папка читается, список ещё старый: опасные операции (удаление,
+    // переименование, вставка) на это окно блокируются — иначе они сработают
+    // по строкам предыдущей папки и будут отклонены бэкендом.
+    dirLoading = true;
     try {
       const list = await listDir(path);
       if (id !== dirRequestId) return;
@@ -315,6 +321,8 @@
       }
     } catch (e) {
       if (id === dirRequestId) listError = String(e);
+    } finally {
+      if (id === dirRequestId) dirLoading = false;
     }
   }
 
@@ -1119,6 +1127,15 @@
 
   async function runDelete() {
     if (dialog?.kind !== "delete") return;
+    // Страховка гонки: все удаляемые пути обязаны лежать в папке,
+    // которая сейчас на экране, иначе бэкенд их честно отклонит.
+    const stale = dialog.entries.filter(
+      (entry) => parentDir(entry.path) !== dir,
+    );
+    if (stale.length > 0 || dirLoading) {
+      dialogError = $t("staleSelection");
+      return;
+    }
     dialogBusy = true;
     dialogError = null;
     try {
@@ -1148,6 +1165,8 @@
 
   async function pasteClipboard() {
     if (!clipboard || !dir) return;
+    // Во время загрузки папки вставка уйдёт не в ту папку, что на экране.
+    if (dirLoading) return;
     try {
       const created = await pastePaths(clipboard.paths, dir, clipboard.cut);
       if (clipboard.cut) clipboard = null;
@@ -1273,13 +1292,13 @@
       return;
     }
 
-    if (event.code === "F2" && current) {
+    if (event.code === "F2" && current && !dirLoading) {
       event.preventDefault();
       openRenameDialog(current);
       return;
     }
 
-    if (event.code === "Delete" && selectedEntries.length) {
+    if (event.code === "Delete" && selectedEntries.length && !dirLoading) {
       event.preventDefault();
       openDeleteDialog(selectedEntries);
       return;
@@ -1409,7 +1428,7 @@
         event.preventDefault();
         // Cmd+Delete (macOS) / Ctrl+Backspace: удалить выделенное, как в
         // Finder. На клавиатурах Mac Delete — это Backspace по коду.
-        if ((event.metaKey || event.ctrlKey) && selectedEntries.length) {
+        if ((event.metaKey || event.ctrlKey) && selectedEntries.length && !dirLoading) {
           openDeleteDialog(selectedEntries);
         } else {
           goUp();
