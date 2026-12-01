@@ -219,7 +219,17 @@ fn thumbnail_cached(
 
     let data = thumbnail(canonical, size)?;
     if std::fs::create_dir_all(&directory).is_ok() {
-        let _ = std::fs::write(&file, &data);
+        // Пишем во временный файл и переименовываем: параллельный читатель
+        // не увидит недописанный PNG.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temporary = file.with_extension(format!("png.tmp-{}-{nanos}", std::process::id()));
+        if std::fs::write(&temporary, &data).is_ok() && std::fs::rename(&temporary, &file).is_err()
+        {
+            let _ = std::fs::remove_file(&temporary);
+        }
         static WRITES: AtomicU64 = AtomicU64::new(0);
         if WRITES.fetch_add(1, Ordering::Relaxed).is_multiple_of(128) {
             evict_thumbs(&directory, THUMB_DISK_BYTES);
@@ -433,7 +443,7 @@ mod tests {
     use tauri::http::header;
 
     #[test]
-    fn active_content_types_get_csp_and_corp() {
+    fn active_content_types_get_csp() {
         for mime in ["text/html", "text/plain", "image/svg+xml"] {
             let response = file_response(mime.into(), Vec::new());
             let csp = response

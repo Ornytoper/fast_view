@@ -1,5 +1,9 @@
 <script lang="ts">
-  import type { NetworkFavorite, NetworkShare } from "./types";
+  import type {
+    DiscoveredService,
+    NetworkFavorite,
+    NetworkShare,
+  } from "./types";
   import { t } from "./i18n";
 
   type Props = {
@@ -9,6 +13,11 @@
     /** Список шар после обзора сервера; null — форма адреса/учётных данных. */
     shares: NetworkShare[] | null;
     favorites: NetworkFavorite[];
+    /** Компьютеры, найденные в текущей сети (GVfs/network:///). */
+    discovered: DiscoveredService[];
+    discovering: boolean;
+    discoverySupported: boolean;
+    onrefresh: () => void;
     onclose: () => void;
     onback: () => void;
     onpickfavorite: (favorite: NetworkFavorite) => void;
@@ -29,6 +38,10 @@
     initialUrl = "",
     shares,
     favorites,
+    discovered,
+    discovering,
+    discoverySupported,
+    onrefresh,
     onclose,
     onback,
     onpickfavorite,
@@ -68,6 +81,21 @@
     if (!url.trim() || busy) return;
     onsubmit(url.trim(), username.trim(), domain.trim(), password, readOnly, insecure);
   }
+
+  /// Клик по найденному компьютеру: как если бы адрес ввели вручную,
+  /// с уже набранными учётными данными. Сервер без шары в пути покажет
+  /// список доступных шар.
+  function connectDiscovered(service: DiscoveredService) {
+    if (busy) return;
+    onsubmit(
+      service.url,
+      username.trim(),
+      domain.trim(),
+      password,
+      readOnly,
+      insecure,
+    );
+  }
 </script>
 
 <div
@@ -89,6 +117,38 @@
   >
     {#if shares === null}
       <h3>{$t("connectServer")}</h3>
+      {#if discoverySupported}
+        <div class="fav-header network-header">
+          <span>{$t("availableNetwork")}</span>
+          <button
+            type="button"
+            class="net-refresh"
+            title={$t("refreshNetwork")}
+            aria-label={$t("refreshNetwork")}
+            disabled={busy || discovering}
+            onclick={onrefresh}>⟳</button
+          >
+        </div>
+        {#if discovering}
+          <p class="meta">{$t("searchingNetwork")}</p>
+        {:else if discovered.length === 0}
+          <p class="meta">{$t("noNetworkComputers")}</p>
+        {:else}
+          <div class="shares-list network-list">
+            {#each discovered as service (service.url)}
+              <button
+                type="button"
+                class="share-row"
+                disabled={busy}
+                onclick={() => connectDiscovered(service)}
+              >
+                <span class="share-name">{service.name}</span>
+                <span class="share-url">{service.url}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      {/if}
       {#if favorites.length > 0}
         <div class="fav-header">{$t("favorites")}</div>
         <div class="shares-list">

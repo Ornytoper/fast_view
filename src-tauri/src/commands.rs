@@ -17,7 +17,9 @@ use fastview_core::preview_cache::CacheKey;
 use fastview_core::render::{RenderContext, RenderedPreview, render_preview};
 
 use crate::cli;
-use crate::network::types::{MountHandle, MountOptions, NetworkCredentials, NetworkShare};
+use crate::network::types::{
+    DiscoveredService, MountHandle, MountOptions, NetworkCredentials, NetworkShare,
+};
 use crate::office::Office;
 use crate::settings::Settings;
 use crate::state::AppState;
@@ -654,14 +656,30 @@ pub async fn extract_archive(
             if absolute.exists() && !absolute.is_dir() {
                 return Err("выбранный путь не является папкой".into());
             }
+            if absolute
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+            {
+                return Err("небезопасный путь назначения".into());
+            }
+
+            // Проверяем whitelist ДО создания каталога. Если папки ещё нет,
+            // канонизируем ближайшего существующего предка и добавляем
+            // остаток пути — так создание вне разрешённых корней невозможно.
+            let canonical = canonical_future_path(&absolute)?;
+            if !state.is_allowed(&canonical) {
+                return Err(
+                    "папка назначения вне разрешённых корней — выберите её через «Обзор…»".into(),
+                );
+            }
             std::fs::create_dir_all(&absolute).map_err(|e| e.to_string())?;
             absolute.canonicalize().map_err(|e| e.to_string())?
         }
         None => unique_dir(parent, &stem),
     };
 
-    // Назначение обязано быть разрешённым заранее: внутри открытой папки
-    // или выбранное пользователем в нативном диалоге (allow_dialog_dir).
+    // Для пути по умолчанию (рядом с архивом) проверка остаётся здесь:
+    // каталог ещё не создан, поэтому она ничего не нарушает.
     if !state.is_allowed(&dest) {
         return Err("папка назначения вне разрешённых корней — выберите её через «Обзор…»".into());
     }
@@ -734,6 +752,30 @@ pub async fn video_poster(
 #[tauri::command]
 pub fn debug_log(message: String) {
     crate::debug_log(&format!("ui: {message}"));
+}
+
+/// Канонизирует путь, которого ещё может не быть: находит ближайшего
+/// существующего предка и добавляет оставшиеся компоненты. Нужен, чтобы
+/// проверить whitelist до `create_dir_all`, а не после.
+fn canonical_future_path(path: &Path) -> Result<PathBuf, String> {
+    let mut existing = path;
+    let mut suffix: Vec<&std::ffi::OsStr> = Vec::new();
+
+    while !existing.exists() {
+        let name = existing
+            .file_name()
+            .ok_or_else(|| "некорректный путь назначения".to_string())?;
+        suffix.push(name);
+        existing = existing
+            .parent()
+            .ok_or_else(|| "некорректный путь назначения".to_string())?;
+    }
+
+    let mut canonical = existing.canonicalize().map_err(|e| e.to_string())?;
+    for name in suffix.into_iter().rev() {
+        canonical.push(name);
+    }
+    Ok(canonical)
 }
 
 fn allowed_path(state: &AppState, path: &Path) -> Result<PathBuf, String> {
@@ -1034,12 +1076,34 @@ pub fn network_unmount(state: State<'_, AppState>, id: String) -> Result<(), Str
 pub async fn network_list_shares(
     state: State<'_, AppState>,
     url: String,
+    username: Option<String>,
+    domain: Option<String>,
+    password: Option<String>,
 ) -> Result<Vec<NetworkShare>, String> {
     // Браузинг — блокирующие внешние команды gio (до десятков секунд).
+    // Учётные данные нужны уже на монтировании корня сервера.
     let manager = state.network().clone();
-    tauri::async_runtime::spawn_blocking(move || manager.list_shares(&url))
+    let creds = NetworkCredentials {
+        username,
+        domain,
+        password,
+    };
+    tauri::async_runtime::spawn_blocking(move || manager.list_shares(&url, creds))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// Компьютеры, доступные в текущей сети (GVfs `network:///`).
+#[tauri::command]
+pub async fn network_discover(
+    state: State<'_, AppState>,
+) -> Result<Vec<DiscoveredService>, String> {
+    // Обнаружение запускает `gio` и ждёт ответа Avahi/WSDD — не занимаем
+    // этим поток async-рантайма.
+    let manager = state.network().clone();
+    tauri::async_runtime::spawn_blocking(move || manager.discover())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1093,9 +1157,11 @@ pub fn open_external(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
-        choose_initial_dir, cli, copy_recursive, is_prefetchable, sanitize_name, unique_dir,
-        unique_target,
+        canonical_future_path, choose_initial_dir, cli, copy_recursive, is_prefetchable,
+        sanitize_name, unique_dir, unique_target,
     };
 
     /// Селектор дисков: буквы валидные, метки не пустые.
@@ -1228,6 +1294,16 @@ mod tests {
         copy_recursive(&src, &dst).unwrap();
 
         assert_eq!(std::fs::read(dst.join("sub/file.txt")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn canonical_future_path_resolves_missing_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("a/b/c");
+        let canonical = canonical_future_path(&target).unwrap();
+
+        assert!(canonical.ends_with(Path::new("a").join("b").join("c")));
+        assert!(!target.exists(), "проверка не должна создавать каталог");
     }
 
     #[test]

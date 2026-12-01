@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   Bootstrap,
+  DiscoveredService,
   DriveInfo,
   Entry,
   ExtractResult,
@@ -68,6 +69,10 @@ export const networkMount = (
 ) => invoke<MountHandle>("network_mount", { url, ...creds, options });
 export const networkUnmount = (id: string) =>
   invoke<void>("network_unmount", { id });
-export const networkListShares = (url: string) =>
-  invoke<NetworkShare[]>("network_list_shares", { url });
+export const networkListShares = (
+  url: string,
+  creds: NetworkCredentials = {},
+) => invoke<NetworkShare[]>("network_list_shares", { url, ...creds });
+export const networkDiscover = () =>
+  invoke<DiscoveredService[]>("network_discover");
 export const networkListMounts = () => invoke<MountHandle[]>("network_list_mounts");

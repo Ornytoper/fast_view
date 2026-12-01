@@ -1,11 +1,13 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use url::Url;
 
 use super::backend::NetworkBackend;
-use super::types::{MountHandle, MountOptions, NetworkCredentials, NetworkShare};
+use super::types::{
+    DiscoveredService, MountHandle, MountOptions, NetworkCredentials, NetworkShare,
+};
 use super::uri::{gvfs_base, possible_mount_points};
 
 /// Монтирование не должно висеть вечно: если gvfs просит пароль
@@ -15,6 +17,10 @@ const MOUNT_TIMEOUT: Duration = Duration::from_secs(30);
 const BROWSE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Точка монтирования появляется в FUSE не мгновенно после `gio mount`.
 const MOUNT_POINT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Обнаружение через GVfs: список узлов и их target-uri.
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Больше узлов в списке «доступно в сети» не показываем.
+const MAX_DISCOVERED: usize = 64;
 
 pub struct GvfsBackend;
 
@@ -88,34 +94,33 @@ impl NetworkBackend for GvfsBackend {
         Ok(())
     }
 
-    fn list_shares(&self, url: &Url) -> Result<Vec<NetworkShare>, String> {
+    fn list_shares(
+        &self,
+        url: &Url,
+        creds: &NetworkCredentials,
+    ) -> Result<Vec<NetworkShare>, String> {
         if !gio_available() {
             return Err("GVfs is not available: install gvfs and gio".into());
         }
 
         // Браузинг: монтируем корень сервера (smb://server/), затем читаем
-        // его каталог — каждая запись там это шара.
+        // его каталог — каждая запись там это шара. Учётные данные нужны
+        // уже на этом шаге: иначе сервер с паролем не отдаст список шар.
         let server = super::uri::server_url(url)?;
         let mut mount_error: Option<String> = None;
         let mut mount_cmd = Command::new("gio");
         mount_cmd.arg("mount").arg(server.as_str());
-        if let Ok(output) = run_gio_command(
-            &mut mount_cmd,
-            &NetworkCredentials::default(),
-            BROWSE_TIMEOUT,
-        ) && !output.status.success()
+        if let Ok(output) = run_gio_command(&mut mount_cmd, creds, BROWSE_TIMEOUT)
+            && !output.status.success()
         {
             mount_error = Some(String::from_utf8_lossy(&output.stderr).trim().into());
         }
 
         // Список шар: полный URI на каждую (-u) вместе со скрытыми (-h).
+        // Вывод забирает run_gio_plain: приглашения здесь уже не нужны.
         let mut list_cmd = Command::new("gio");
         list_cmd.args(["list", "-h", "-u"]).arg(server.as_str());
-        let output = match run_gio_command(
-            &mut list_cmd,
-            &NetworkCredentials::default(),
-            BROWSE_TIMEOUT,
-        ) {
+        let output = match run_gio_plain(&mut list_cmd, BROWSE_TIMEOUT) {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -150,6 +155,98 @@ impl NetworkBackend for GvfsBackend {
         }
         Ok(shares)
     }
+
+    fn discover(&self) -> Result<Vec<DiscoveredService>, String> {
+        discover_services()
+    }
+}
+
+/// Обнаружение компьютеров в текущей сети через GVfs: `network:///`
+/// показывает те же узлы, что и Nautilus (Avahi/DNS-SD и WSDD).
+fn discover_services() -> Result<Vec<DiscoveredService>, String> {
+    if !gio_available() {
+        return Ok(Vec::new());
+    }
+
+    // Сначала — дочерние узлы network:///. С `-u` получаем готовые URI,
+    // их можно передать в `gio info` без ручного percent-кодирования.
+    let mut list_cmd = Command::new("gio");
+    list_cmd.args(["list", "-hu", "network:///"]);
+    let listing = run_gio_plain(&mut list_cmd, DISCOVERY_TIMEOUT)?;
+    if !listing.status.success() {
+        return Ok(Vec::new());
+    }
+
+    let uris: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("network:///"))
+        .take(MAX_DISCOVERED)
+        .map(str::to_string)
+        .collect();
+    if uris.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Затем — отображаемое имя и целевой URI (smb://host/) каждого узла.
+    // Один процесс на весь список: `gio info` принимает несколько адресов.
+    let mut info_cmd = Command::new("gio");
+    info_cmd.args(["info", "-a", "standard::display-name,standard::target-uri"]);
+    info_cmd.args(&uris);
+    let info = run_gio_plain(&mut info_cmd, DISCOVERY_TIMEOUT)?;
+
+    // Ненулевой код из-за одного устаревшего узла не должен скрывать
+    // остальные: валидные блоки всё равно попадают в stdout.
+    Ok(parse_network_info(&String::from_utf8_lossy(&info.stdout)))
+}
+
+/// Разбирает вывод `gio info -a standard::display-name,standard::target-uri`.
+/// Ключи атрибутов не локализуются, поэтому парсер не зависит от языка.
+fn parse_network_info(text: &str) -> Vec<DiscoveredService> {
+    let mut services = Vec::new();
+    let mut display: Option<String> = None;
+
+    for line in text.lines() {
+        let line = line.trim();
+
+        // Новый блок `gio info` — имя из предыдущего блока не переносим.
+        if line.starts_with("uri:") {
+            display = None;
+            continue;
+        }
+
+        if let Some(value) = line.strip_prefix("standard::display-name:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                display = Some(value.to_string());
+            }
+            continue;
+        }
+
+        let Some(value) = line.strip_prefix("standard::target-uri:") else {
+            continue;
+        };
+        // Целевой URI — единственный источник истины: узел без
+        // поддерживаемой схемы (http, printer и т.п.) пропускаем.
+        let Ok(url) = super::uri::normalize(value.trim()) else {
+            continue;
+        };
+        let name = display
+            .take()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| url.host_str().unwrap_or("network").to_string());
+
+        services.push(DiscoveredService {
+            name,
+            scheme: url.scheme().to_string(),
+            url: url.to_string(),
+        });
+        if services.len() >= MAX_DISCOVERED {
+            break;
+        }
+    }
+
+    services
 }
 
 fn gio_available() -> bool {
@@ -207,6 +304,10 @@ fn percent_decode(value: &str) -> String {
 fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
     let scheme = url.scheme();
     let host = url.host_str().unwrap_or("unknown");
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
     let user = creds.username.as_deref().filter(|u| !u.is_empty());
     let domain = creds.domain.as_deref().filter(|d| !d.is_empty());
     let path = url.path();
@@ -217,7 +318,39 @@ fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
         _ => String::new(),
     };
 
-    format!("{scheme}://{auth}{host}{path}")
+    format!("{scheme}://{auth}{host}{port}{path}")
+}
+
+/// Запускает gio-команду с таймаутом, не читая stdin и не отнимая stdout:
+/// нужен там, где ответ на приглашения не требуется (обнаружение, список
+/// шар), а вывод команды — сама полезная нагрузка.
+fn run_gio_plain(cmd: &mut Command, timeout: Duration) -> Result<std::process::Output, String> {
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("gio failed: {e}"))?;
+
+    let started = Instant::now();
+    loop {
+        match child.try_wait().map_err(|e| format!("gio failed: {e}"))? {
+            Some(_) => break,
+            None if started.elapsed() >= timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "gio did not finish in {} seconds",
+                    timeout.as_secs()
+                ));
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+
+    child
+        .wait_with_output()
+        .map_err(|e| format!("gio failed: {e}"))
 }
 
 /// Запускает gio-команду с таймаутом и отвечает на приглашения в stdout.
@@ -232,14 +365,14 @@ fn run_gio_command(
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
     let password = creds.password.clone().filter(|p| !p.is_empty());
-    let has_creds = password.is_some();
+    if password.is_none() {
+        // Отвечать на приглашения нечем: обычный запуск, не отнимая stdout
+        // у вызывающей стороны (list_shares читает из него список шар).
+        return run_gio_plain(cmd, timeout);
+    }
 
     let mut child = cmd
-        .stdin(if has_creds {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -353,12 +486,16 @@ fn answer_gio_prompts(
             window.drain(..cut);
         }
 
-        // Приглашения идут в порядке: User → Domain → Password.
+        // Приглашения идут в порядке User → Domain → Password, но проверяем
+        // все три независимо: пустой логин не должен блокировать ответ на
+        // Domain/Password.
         if !answered_user {
             answered_user = answer(&mut answered_user, "User", user, &window);
-        } else if !answered_domain {
+        }
+        if !answered_domain {
             answered_domain = answer(&mut answered_domain, "Domain", domain, &window);
-        } else if !answered_password {
+        }
+        if !answered_password {
             answered_password = answer(&mut answered_password, "Password", password, &window);
         }
     }
@@ -432,6 +569,67 @@ mod tests {
         };
         let built = build_mount_url(&url, &creds);
         assert_eq!(built, "smb://WORKGROUP;user@server/share");
+    }
+
+    #[test]
+    fn mount_url_keeps_non_default_port() {
+        let url = Url::parse("smb://server:1445/share").unwrap();
+        let built = build_mount_url(&url, &NetworkCredentials::default());
+        assert_eq!(built, "smb://server:1445/share");
+    }
+
+    #[test]
+    fn parses_discovered_network_services() {
+        // Реальный формат `gio info` (заголовки локализованы, ключи — нет).
+        let text = "\
+отображаемое имя: Keenetic-3688
+uri: network:///dnssd-server-Keenetic-3688._smb._tcp
+атрибуты:
+  standard::display-name: Keenetic-3688
+  standard::target-uri: smb://Keenetic-3688.local:445/
+отображаемое имя: truenas
+uri: network:///dnssd-server-truenas._smb._tcp
+атрибуты:
+  standard::display-name: truenas
+  standard::target-uri: smb://truenas.local/
+";
+        let services = parse_network_info(text);
+        assert_eq!(services.len(), 2);
+        assert_eq!(services[0].name, "Keenetic-3688");
+        assert_eq!(services[0].scheme, "smb");
+        assert_eq!(services[0].url, "smb://Keenetic-3688.local:445/");
+        assert_eq!(services[1].name, "truenas");
+        assert_eq!(services[1].url, "smb://truenas.local/");
+    }
+
+    #[test]
+    fn discovery_skips_unsupported_targets_and_falls_back_to_host() {
+        let text = "\
+uri: network:///printer
+атрибуты:
+  standard::target-uri: http://printer.local/
+uri: network:///no-name
+атрибуты:
+  standard::target-uri: smb://fileserver.local/share
+";
+        let services = parse_network_info(text);
+        assert_eq!(services.len(), 1, "http-узел пропущен");
+        assert_eq!(services[0].name, "fileserver.local", "имя из хоста");
+        assert_eq!(services[0].url, "smb://fileserver.local/share");
+    }
+
+    #[test]
+    #[ignore = "требует gvfs/avahi и сеть"]
+    fn discovers_available_services() {
+        let services = discover_services().unwrap();
+        for service in &services {
+            assert!(!service.name.is_empty(), "у узла есть имя");
+            assert!(
+                crate::network::is_supported(&service.url),
+                "поддерживаемая схема: {}",
+                service.url
+            );
+        }
     }
 
     #[test]

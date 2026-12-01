@@ -24,6 +24,10 @@ impl NetworkManager {
         let mut backends: Vec<Box<dyn NetworkBackend>> = Vec::new();
         #[cfg(target_os = "linux")]
         backends.push(Box::new(super::gvfs::GvfsBackend));
+        #[cfg(target_os = "macos")]
+        backends.push(Box::new(super::macos::MacosBackend));
+        #[cfg(target_os = "windows")]
+        backends.push(Box::new(super::windows::WindowsBackend::default()));
         Self {
             backends,
             mounts: Mutex::new(HashMap::new()),
@@ -82,19 +86,46 @@ impl NetworkManager {
         self.mounts.lock().unwrap().values().cloned().collect()
     }
 
-    pub fn list_shares(&self, url: &str) -> Result<Vec<NetworkShare>, String> {
+    pub fn list_shares(
+        &self,
+        url: &str,
+        creds: NetworkCredentials,
+    ) -> Result<Vec<NetworkShare>, String> {
         let parsed = super::uri::normalize(url)?;
         let backend = self
             .backends
             .iter()
             .find(|b| b.schemes().contains(&parsed.scheme()))
             .ok_or_else(|| format!("no backend for scheme {}", parsed.scheme()))?;
-        backend.list_shares(&parsed)
+        backend.list_shares(&parsed, &creds)
     }
 
-    /// Запускает сетевое обнаружение. MVP: пустой результат.
+    /// Компьютеры и сервисы, доступные в текущей сети.
+    ///
+    /// Один и тот же узел может прийти от DNS-SD и от WSDD с разными
+    /// target-uri (порт/регистр): дубликаты по точному URL отбрасываем,
+    /// но разные варианты одного хоста оставляем — как в Nautilus.
     pub fn discover(&self) -> Vec<DiscoveredService> {
-        Vec::new()
+        let mut seen = std::collections::HashSet::new();
+        let mut services = Vec::new();
+
+        for backend in &self.backends {
+            match backend.discover() {
+                Ok(found) => {
+                    for service in found {
+                        if seen.insert(service.url.clone()) {
+                            services.push(service);
+                        }
+                    }
+                }
+                Err(error) => crate::debug_log(&format!(
+                    "network discovery ({}) failed: {error}",
+                    backend.name()
+                )),
+            }
+        }
+
+        services
     }
 
     /// Проверяет, что путь находится внутри одного из активных mount-point.

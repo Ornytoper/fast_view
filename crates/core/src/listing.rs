@@ -105,13 +105,15 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
         entries[index].has_subdirs = value;
     }
 
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    // Ключ сортировки считаем один раз на запись: `to_lowercase()` внутри
+    // компаратора давал две аллокации на каждое сравнение.
+    let mut keyed: Vec<(bool, String, Entry)> = entries
+        .into_iter()
+        .map(|entry| (entry.is_dir, entry.name.to_lowercase(), entry))
+        .collect();
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
 
-    Ok(entries)
+    Ok(keyed.into_iter().map(|(_, _, entry)| entry).collect())
 }
 
 fn num_cpus() -> usize {

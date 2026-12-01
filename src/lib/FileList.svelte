@@ -125,6 +125,9 @@
       case "mp4":
       case "webm":
       case "mkv":
+      case "mov":
+      case "avi":
+      case "m4v":
         return "▶";
       case "mp3":
       case "wav":

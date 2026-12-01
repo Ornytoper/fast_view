@@ -87,12 +87,11 @@ fn xml_pieces(xml: &str) -> Vec<Piece<'_>> {
             (false, raw)
         };
         let self_closing = name_part.trim_end().ends_with('/');
-        let name: String = name_part
-            .trim_end()
-            .trim_end_matches('/')
-            .chars()
-            .take_while(|c| !c.is_whitespace())
-            .collect();
+        let name_part = name_part.trim_end().trim_end_matches('/');
+        let name_end = name_part
+            .find(|ch: char| ch.is_whitespace())
+            .unwrap_or(name_part.len());
+        let name = &name_part[..name_end];
 
         if name.is_empty() {
             // Не тег, а просто "<" в тексте.
@@ -101,24 +100,20 @@ fn xml_pieces(xml: &str) -> Vec<Piece<'_>> {
             continue;
         }
 
+        // Имя — срез исходной строки: без аллокаций и без утечки на
+        // каждый просмотренный документ.
         let piece = if closing {
-            Piece::Close(leak_name(&name))
+            Piece::Close(name)
         } else if self_closing {
-            Piece::Empty(leak_name(&name))
+            Piece::Empty(name)
         } else {
-            Piece::Open(leak_name(&name))
+            Piece::Open(name)
         };
         pieces.push(piece);
         cursor += close_offset + 1;
     }
 
     pieces
-}
-
-/// Имена тегов живут в строке вечно: для превью это безопасно и дёшево
-/// (количество уникальных имён в документе невелико).
-fn leak_name(name: &str) -> &'static str {
-    Box::leak(name.to_string().into_boxed_str())
 }
 
 /// Собирает текст абзацев из потока тегов: всё текстовое содержимое внутри

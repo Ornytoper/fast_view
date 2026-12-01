@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "./i18n";
+  import { uncRoot } from "./format";
 
   let {
     dir,
@@ -12,6 +13,19 @@
   type Crumb = { name: string; path: string };
 
   const model = $derived.by(() => {
+    // Сетевая шара Windows: \\server\share или \\?\UNC\server\share.
+    const unc = uncRoot(dir);
+    if (unc) {
+      const display = unc.root.replace(/^\\\\\?\\UNC\\/i, "\\\\");
+      const result: Crumb[] = [{ name: display, path: unc.root }];
+      let acc = unc.root;
+      for (const part of unc.rest.split("\\").filter(Boolean)) {
+        acc += `\\${part}`;
+        result.push({ name: part, path: acc });
+      }
+      return { posixRoot: false, crumbs: result };
+    }
+
     // Windows-путь, включая verbatim-форму `\\?\D:\…` из canonicalize.
     const winRoot = /^(\\\\\?\\[A-Za-z]:\\|[A-Za-z]:\\)/.exec(dir);
     if (winRoot) {

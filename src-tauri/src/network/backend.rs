@@ -1,6 +1,8 @@
 use url::Url;
 
-use super::types::{MountHandle, MountOptions, NetworkCredentials, NetworkShare};
+use super::types::{
+    DiscoveredService, MountHandle, MountOptions, NetworkCredentials, NetworkShare,
+};
 
 /// Платформенно-зависимый бэкенд для работы с сетевыми ресурсами.
 pub trait NetworkBackend: Send + Sync {
@@ -20,5 +22,15 @@ pub trait NetworkBackend: Send + Sync {
     fn unmount(&self, handle: &MountHandle) -> Result<(), String>;
 
     /// Перечислить шары/ресурсы на сервере (для SMB/AFP и т.п.).
-    fn list_shares(&self, url: &Url) -> Result<Vec<NetworkShare>, String>;
+    fn list_shares(
+        &self,
+        url: &Url,
+        creds: &NetworkCredentials,
+    ) -> Result<Vec<NetworkShare>, String>;
+
+    /// Компьютеры и сервисы, доступные в текущей сети. Платформы без
+    /// обнаружения возвращают пустой список.
+    fn discover(&self) -> Result<Vec<DiscoveredService>, String> {
+        Ok(Vec::new())
+    }
 }

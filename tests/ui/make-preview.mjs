@@ -148,6 +148,16 @@ const stub = `
       if (cmd === "rename_path") return args.path.replace(/[^/]+$/, args.newName);
       if (cmd === "trash_paths") { window.__trashed = args.paths; return null; }
       if (cmd === "paste_paths") return args.paths;
+      if (cmd === "network_supported_schemes") return ["smb"];
+      if (cmd === "network_discover") return [
+        { name: "Demo NAS", scheme: "smb", url: "smb://demo.local/" },
+      ];
+      if (cmd === "network_list_shares") return [
+        { name: "public", url: "smb://demo.local/public" },
+      ];
+      if (cmd === "network_mount") return { id: "net-1", url: args.url, mountPoint: root, backend: "gvfs" };
+      if (cmd === "network_list_mounts") return [];
+      if (cmd === "network_unmount") return null;
       if (cmd === "debug_log") return null;
       if (cmd === "plugin:dialog|open") return root + "/chosen";
       if (cmd === "plugin:event|listen") { listeners[args.event] = args.handler; return 1; }

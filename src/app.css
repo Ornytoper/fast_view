@@ -281,6 +281,41 @@ button {
   margin-bottom: 6px;
 }
 
+/* «Доступно в текущей сети»: заголовок с кнопкой обновления. */
+.network-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.net-refresh {
+  padding: 0 6px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.net-refresh:hover:not(:disabled) {
+  color: #fff;
+  background: var(--border);
+}
+
+.net-refresh:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Список сети не должен выдавливать поля адреса и учётных данных. */
+.network-list {
+  max-height: 26vh;
+}
+
 .fav-row {
   display: flex;
   align-items: stretch;
@@ -1056,6 +1091,8 @@ button {
 
 .modal {
   width: min(560px, 92vw);
+  max-height: 90vh;
+  overflow-y: auto;
   padding: 18px;
   border: 1px solid var(--border);
   border-radius: 10px;

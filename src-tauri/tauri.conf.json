@@ -38,7 +38,9 @@
         "recommends": [
           "libreoffice-core",
           "7zip",
-          "ffmpeg"
+          "ffmpeg",
+          "gvfs-backends",
+          "libglib2.0-bin"
         ],
         "section": "utils",
         "priority": "optional",

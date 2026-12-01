@@ -399,6 +399,26 @@ await page.evaluate((target) => {
 }, root + "/formats");
 await page.waitForTimeout(600);
 
+// сеть: «Доступно в текущей сети» в диалоге подключения
+await page.locator("button.connect").click();
+await page.waitForTimeout(350);
+const networkNames = await page.locator(".network-list .share-name").allInnerTexts();
+check(
+  "диалог показывает «Доступно в текущей сети»",
+  networkNames.includes("Demo NAS"),
+  networkNames.join(","),
+);
+await page.locator(".network-list .share-row").first().click();
+await page.waitForTimeout(350);
+const shareNames = await page.locator(".modal .shares-list .share-name").allInnerTexts();
+check(
+  "клик по компьютеру показывает его шары",
+  shareNames.includes("public"),
+  shareNames.join(","),
+);
+await page.keyboard.press("Escape");
+await page.waitForTimeout(200);
+
 console.log("page errors:", errors.length ? errors : "none");
 await browser.close();
 server.close();

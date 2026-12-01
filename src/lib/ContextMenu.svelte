@@ -73,7 +73,7 @@
       onclick={() => run(onopen)}>{$t("open")}</button
     >
   {/if}
-  {#if entry?.ext === "rpa" && selectionCount <= 1}
+  {#if entry && ["rpa", "zip", "7z"].includes(entry.ext ?? "") && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"

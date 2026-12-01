@@ -19,9 +19,11 @@
     hexPreview,
     listDir,
     listDrives,
+    networkDiscover,
     networkListMounts,
     networkListShares,
     networkMount,
+    networkSupportedSchemes,
     networkUnmount,
     openExternal,
     pastePaths,
@@ -52,6 +54,7 @@
   } from "$lib/list";
   import type {
     Entry,
+    DiscoveredService,
     DriveInfo,
     ExtractProgress,
     ExtractResult,
@@ -135,6 +138,11 @@
   let networkFavorites = $state<NetworkFavorite[]>([]);
   /// Папка в процессе чтения: список ещё старый, опасные операции заблокированы.
   let dirLoading = $state(false);
+  /// Компьютеры в текущей сети и флаг «платформа умеет обнаружение».
+  let networkServices = $state<DiscoveredService[]>([]);
+  let discoveringNetwork = $state(false);
+  let networkDiscoverySupported = $state(false);
+  let networkRequestId = 0;
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -153,7 +161,9 @@
     const base = showHidden
       ? list
       : list.filter((entry) => !entry.name.startsWith("."));
-    return sortEntries(filterEntries(base, query), sortKey, sortDesc);
+    // Именно debouncedQuery: список на экране отфильтрован по нему, и
+    // индекс строки при навигации должен считаться по тому же набору.
+    return sortEntries(filterEntries(base, debouncedQuery), sortKey, sortDesc);
   }
 
   // Сортировка (дорогая, с localeCompare) отделена от фильтра по поиску:
@@ -829,6 +839,44 @@
     connectError = null;
     connectShares = null;
     connectDialogOpen = true;
+    // Список «Доступно в текущей сети» обновляется при каждом открытии:
+    // узлы появляются и исчезают, кэшировать его между вызовами нельзя.
+    void refreshNetworkServices();
+  }
+
+  async function refreshNetworkServices() {
+    const id = ++networkRequestId;
+    discoveringNetwork = true;
+    try {
+      // Первый вызов может прийти раньше, чем ответил onMount: уточняем
+      // поддержку ещё раз, чтобы не показать «ничего не найдено» зря.
+      if (!networkDiscoverySupported) {
+        const schemes = await networkSupportedSchemes().catch(() => []);
+        networkDiscoverySupported = schemes.length > 0;
+        if (!networkDiscoverySupported) return;
+      }
+      const services = await networkDiscover();
+      // Диалог могли переоткрыть: устаревший ответ не должен затирать
+      // более свежий список.
+      if (id !== networkRequestId) return;
+      networkServices = services;
+    } catch {
+      if (id === networkRequestId) networkServices = [];
+    } finally {
+      if (id === networkRequestId) discoveringNetwork = false;
+    }
+  }
+
+  /// Windows-пользователи часто вводят UNC-путь (`\\server\share`) —
+  /// приводим его к форме smb://, которую понимает сетевой слой.
+  function normalizeNetworkAddress(value: string): string {
+    const trimmed = value.trim();
+    // \\?\... — verbatim-форма, её не трогаем.
+    if (!/^\\\\[^\\?]/.test(trimmed)) return trimmed;
+    const parts = trimmed.replace(/^\\\\/, "").split("\\").filter(Boolean);
+    const host = parts.shift() ?? "";
+    const path = parts.map((part) => encodeURIComponent(part)).join("/");
+    return `smb://${host}/${path}`;
   }
 
   async function handleConnect(
@@ -839,6 +887,7 @@
     readOnly: boolean,
     insecure: boolean,
   ) {
+    url = normalizeNetworkAddress(url);
     // URL без шары (smb://server) — сначала показываем список шар.
     let parsed: URL | null = null;
     try {
@@ -851,7 +900,13 @@
       connectBusy = true;
       connectError = null;
       try {
-        const shares = await networkListShares(url);
+        // Учётные данные нужны уже для монтирования корня сервера —
+        // иначе защищённый сервер не отдаст список шар.
+        const shares = await networkListShares(url, {
+          username,
+          domain,
+          password,
+        });
         connectShares = shares;
       } catch (e) {
         const message = String(e);
@@ -1519,6 +1574,11 @@
 
     (async () => {
       try {
+        // Обнаружение сети есть только там, где зарегистрирован бэкенд
+        // (Linux/GVfs): на macOS и Windows секция не показывается.
+        networkSupportedSchemes()
+          .then((schemes) => (networkDiscoverySupported = schemes.length > 0))
+          .catch(() => {});
         // Диски нужны сразу для селектора; ошибка не мешает запуску.
         listDrives()
           .then((list) => (drives = list))
@@ -1824,6 +1884,10 @@
     initialUrl={connectPrefill}
     shares={connectShares}
     favorites={networkFavorites}
+    discovered={networkServices}
+    discovering={discoveringNetwork}
+    discoverySupported={networkDiscoverySupported}
+    onrefresh={() => void refreshNetworkServices()}
     onclose={() => (connectDialogOpen = false)}
     onback={() => {
       connectShares = null;

@@ -223,6 +223,7 @@ pub fn run() {
             commands::network_mount,
             commands::network_unmount,
             commands::network_list_shares,
+            commands::network_discover,
             commands::network_list_mounts
         ])
         .run(tauri::generate_context!())

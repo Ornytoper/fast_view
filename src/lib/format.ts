@@ -28,11 +28,47 @@ export function formatDate(ms: number | null, locale = "ru-RU"): string {
 }
 
 /**
+ * Корень UNC-пути и остаток после него.
+ *
+ * Windows отдаёт шару как `\\server\share` или verbatim
+ * `\\?\UNC\server\share`. Выше шары в fastview родителя нет.
+ */
+export function uncRoot(
+  path: string,
+): { root: string; rest: string } | null {
+  const verbatim = /^\\\\\?\\UNC\\([^\\]+)\\([^\\]+)(.*)$/i.exec(path);
+  if (verbatim) {
+    return {
+      root: `\\\\?\\UNC\\${verbatim[1]}\\${verbatim[2]}`,
+      rest: verbatim[3] ?? "",
+    };
+  }
+  const plain = /^\\\\([^\\?][^\\]*)\\([^\\]+)(.*)$/.exec(path);
+  if (plain) {
+    return {
+      root: `\\\\${plain[1]}\\${plain[2]}`,
+      rest: plain[3] ?? "",
+    };
+  }
+  return null;
+}
+
+/**
  * Родительский каталог. Понимает Windows-пути, включая verbatim-форму
  * `\\?\D:\…` (её отдаёт canonicalize в Rust): корень диска — `D:\`,
- * выше которого родителя нет.
+ * выше которого родителя нет; для UNC родитель — `\\server\share`.
  */
 export function parentDir(path: string): string {
+  const unc = uncRoot(path);
+  if (unc) {
+    if (!unc.rest) return path;
+    const rest = unc.rest.replace(/^\\/, "");
+    const cut = rest.lastIndexOf("\\");
+    return cut < 0 ? unc.root : `${unc.root}\\${rest.slice(0, cut)}`;
+  }
+  // \\server без шары: выше подниматься некуда.
+  if (/^\\\\[^\\]+\\?$/.test(path)) return path;
+
   const winRoot = /^(\\\\\?\\[A-Za-z]:\\|[A-Za-z]:\\)/.exec(path);
   if (winRoot) {
     const root = winRoot[0];

@@ -214,4 +214,7 @@
   <p class="meta">
     {$t("pdfSummary", { pages: pageCount })} · {formatSize(size)}
   </p>
+  {#if pageCount > pages.length}
+    <p class="meta">{$t("showingFirst", { count: pages.length })}</p>
+  {/if}
 {/if}
