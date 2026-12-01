@@ -20,10 +20,10 @@ impl Default for NetworkManager {
 impl NetworkManager {
     #[allow(clippy::vec_init_then_push)]
     pub fn new() -> Self {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut backends: Vec<Box<dyn NetworkBackend>> = Vec::new();
         #[cfg(target_os = "linux")]
         backends.push(Box::new(super::gvfs::GvfsBackend));
-        #[allow(clippy::vec_init_then_push)]
         Self {
             backends,
             mounts: Mutex::new(HashMap::new()),

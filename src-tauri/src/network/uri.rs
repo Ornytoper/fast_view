@@ -1,3 +1,5 @@
+// Пути нужны только для GVfs-хелперов, которые есть на Linux.
+#[cfg(target_os = "linux")]
 use std::path::{Path, PathBuf};
 
 use url::Url;
