@@ -143,7 +143,7 @@ const stub = `
         window.__emit("extract-progress", { done_bytes: 100, total_bytes: 100, done_files: 4, total_files: 4 });
         return { dest: args.dest || root + "/out", files: 4 };
       }
-      if (cmd === "allow_dialog_dir") return args.path;
+      if (cmd === "allow_dialog_dir") { window.__allowed = args.path; return args.path; }
       if (cmd === "create_dir") return args.parent + "/" + args.name;
       if (cmd === "rename_path") return args.path.replace(/[^/]+$/, args.newName);
       if (cmd === "trash_paths") { window.__trashed = args.paths; return null; }

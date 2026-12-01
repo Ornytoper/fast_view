@@ -122,6 +122,8 @@ export type Settings = {
   lastExtractDir: string;
   hoverAutoplay: boolean;
   lastDir?: string;
+  /** Папки, разрешённые для распаковки (подтверждены нативным диалогом). */
+  allowedExtractDirs?: string[];
 };
 
 export type ExtractResult = {

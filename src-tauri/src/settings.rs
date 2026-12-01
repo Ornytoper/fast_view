@@ -22,6 +22,10 @@ pub struct Settings {
     pub hover_autoplay: bool,
     /// Последняя открытая папка: приложение стартует с неё.
     pub last_dir: String,
+    /// Папки, выбранные пользователем в нативном диалоге для распаковки:
+    /// сохраняются и разрешаются при следующем запуске.
+    #[serde(default)]
+    pub allowed_extract_dirs: Vec<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +39,7 @@ impl Default for Settings {
             last_extract_dir: String::new(),
             hover_autoplay: true,
             last_dir: String::new(),
+            allowed_extract_dirs: Vec::new(),
         }
     }
 }
@@ -108,6 +113,7 @@ mod tests {
             last_extract_dir: "/tmp/out".into(),
             hover_autoplay: false,
             last_dir: "/tmp/in".into(),
+            allowed_extract_dirs: vec!["/tmp/extract".into()],
         };
         settings.save_to(&path).unwrap();
 
@@ -133,6 +139,7 @@ mod tests {
             last_extract_dir: String::new(),
             hover_autoplay: true,
             last_dir: String::new(),
+            allowed_extract_dirs: vec!["/tmp/ok".into()],
         }
         .normalized();
 

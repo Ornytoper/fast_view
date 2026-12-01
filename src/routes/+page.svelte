@@ -83,6 +83,9 @@
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let lastExtractDir = $state("");
   let hoverAutoplay = $state(true);
+  /// Папки, подтверждённые нативным диалогом: живут в настройках,
+  /// чтобы «Распаковать» работал и после перезапуска.
+  let allowedExtractDirs = $state<string[]>([]);
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   // Диски Windows: на других ОС список пуст, селектор не рисуется.
   let drives = $state<DriveInfo[]>([]);
@@ -206,6 +209,7 @@
     localePref = config.locale;
     lastExtractDir = config.lastExtractDir ?? "";
     hoverAutoplay = config.hoverAutoplay ?? true;
+    allowedExtractDirs = config.allowedExtractDirs ?? [];
     locale.set(
       config.locale === "ru" || config.locale === "en"
         ? config.locale
@@ -226,6 +230,7 @@
         lastExtractDir,
         hoverAutoplay,
         lastDir: dir,
+        allowedExtractDirs,
       }).catch(() => {});
     }, 200);
   }
@@ -839,9 +844,18 @@
       });
       if (typeof selectedPath === "string") {
         // Нативный диалог — жест пользователя: путь разрешается сразу,
-        // чтобы create_dir и распаковка в него работали.
+        // чтобы create_dir и распаковка в него работали. Разрешение
+        // сохраняется в настройках и действует после перезапуска.
         const allowed = await allowDialogDir(selectedPath).catch(() => null);
-        dialogValue = allowed ?? selectedPath;
+        if (allowed) {
+          dialogValue = allowed;
+          if (!allowedExtractDirs.includes(allowed)) {
+            allowedExtractDirs = [...allowedExtractDirs, allowed];
+            persistSettings();
+          }
+        } else {
+          dialogValue = selectedPath;
+        }
       }
     } catch (error) {
       dialogError = String(error);
@@ -871,7 +885,12 @@
       void refresh();
     } catch (error) {
       const message = String(error);
-      if (message === "archive-password-required") {
+      if (message.includes("вне разрешённых корней")) {
+        // Назначение не разрешено: сразу открываем «Обзор…» с текущим
+        // путём — выбор в диалоге разрешает его.
+        dialogError = `${message} — открыли диалог выбора`;
+        void browseForDir();
+      } else if (message === "archive-password-required") {
         // Архив зашифрован: показываем поле пароля в том же диалоге.
         passwordRequired = true;
         passwordError = null;
