@@ -4,6 +4,7 @@ pub mod formats;
 pub mod listing;
 pub mod officetext;
 pub mod paths;
+pub mod pck;
 pub mod preview;
 pub mod preview_cache;
 pub mod render;

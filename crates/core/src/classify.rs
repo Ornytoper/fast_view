@@ -35,7 +35,7 @@ const TABLE_EXTS: &[&str] = &["csv", "tsv", "xlsx", "xls", "ods"];
 const HTML_EXTS: &[&str] = &["html", "htm"];
 const FONT_EXTS: &[&str] = &["ttf", "otf", "woff", "woff2"];
 const ARCHIVE_EXTS: &[&str] = &[
-    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "rpa",
+    "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "rpa", "pck",
 ];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico",
@@ -250,6 +250,14 @@ mod tests {
     fn rpa_is_archive() {
         let c = classify(Path::new("game/scripts.rpa"), b"RPA-3.0 12 ab\n", false);
         assert_eq!(c.kind, FileKind::Archive);
+    }
+
+    #[test]
+    fn pck_is_archive() {
+        for name in ["game.pck", "HeMaidHerFall.bin.pck"] {
+            let c = classify(Path::new(name), b"HCPK\x01\x00\x00\x00", false);
+            assert_eq!(c.kind, FileKind::Archive);
+        }
     }
 
     #[test]

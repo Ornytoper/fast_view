@@ -13,9 +13,15 @@ use std::{
 use crate::office::file_key;
 
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
-/// Ролики короче этого порога склеиваются в более длинный прокси: иначе
+/// Версия схемы видео-прокси: старые файлы с другими параметрами
+/// перекодирования не должны переиспользоваться после обновления.
+const VIDEO_PROXY_VERSION: &str = "v2";
+/// Клипы не длиннее этого порога зацикливаются напрямую, без склейки:
+/// иначе двухсекундный ролик кодировался бы как десятисекундный.
+const LOOP_DIRECT_SECONDS: f64 = 2.0;
+/// Ролики от 2 до 5 секунд склеиваются в более длинный прокси: иначе
 /// WebKit/GStreamer переживает «фриз» на каждой границе цикла, а у арт-лупов
-/// граница наступает каждые полсекунды-две.
+/// граница наступает каждые пару секунд.
 const CONCAT_THRESHOLD_SECONDS: f64 = 5.0;
 /// Целевая длительность склейки.
 const CONCAT_TARGET_SECONDS: f64 = 10.0;
@@ -250,12 +256,17 @@ pub fn transcode_args(input: &Path, output: &Path, concat: bool) -> Vec<String> 
         "0:v:0".to_string(),
         "-map".to_string(),
         "0:a:0?".to_string(),
+        // Ограничиваем 1080p и не апскейлим меньшие ролики: для 4K это
+        // заметно ускоряет кодирование, не меняя кадр у обычных клипов.
+        "-vf".to_string(),
+        "scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+            .to_string(),
         "-c:v".to_string(),
         "libx264".to_string(),
         "-preset".to_string(),
-        "veryfast".to_string(),
+        "ultrafast".to_string(),
         "-crf".to_string(),
-        "23".to_string(),
+        "26".to_string(),
         "-pix_fmt".to_string(),
         "yuv420p".to_string(),
         "-c:a".to_string(),
@@ -287,15 +298,17 @@ pub fn ensure_proxy(
     }
 
     let duration = media_duration(source);
-    // Зацикливаются короткие ролики; самые короткие (< 5 с) перед этим
-    // склеиваются в ~10-секундный прокси, чтобы граница цикла наступала
-    // редко.
+    // Зацикливаются короткие ролики. Клипы до 2 секунд loop'аются напрямую:
+    // склейка в 10 секунд сделала бы старт в разы дольше. Ролики 2–5 секунд
+    // по-прежнему склеиваются, чтобы реже упираться в границу цикла.
     let loop_hint = duration
         .map(|d| d < LOOP_THRESHOLD_SECONDS)
         .unwrap_or(false);
+    // Небольшой допуск: контейнер иногда отдаёт 2.004 с для клипа ровно
+    // в 2 секунды — такой клип всё равно должен идти напрямую.
     let concat = loop_hint
         && duration
-            .map(|d| d < CONCAT_THRESHOLD_SECONDS)
+            .map(|d| d > LOOP_DIRECT_SECONDS + 0.05 && d < CONCAT_THRESHOLD_SECONDS)
             .unwrap_or(false);
 
     if !needs_proxy(source) {
@@ -309,7 +322,7 @@ pub fn ensure_proxy(
     let dir = cache_dir.join("video");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let key = file_key(source);
-    let target = dir.join(format!("{key}.mp4"));
+    let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.mp4"));
     if target.exists() {
         return Ok(Some(ProxyMedia {
             path: target,
@@ -328,7 +341,7 @@ pub fn ensure_proxy(
         return Err("cancelled".into());
     }
 
-    let partial = dir.join(format!("{key}.part.mp4"));
+    let partial = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.part.mp4"));
     let mut child = Command::new("ffmpeg")
         .args(transcode_args(source, &partial, concat))
         .stdin(Stdio::null())
@@ -500,6 +513,9 @@ mod tests {
     fn transcode_targets_h264_with_faststart() {
         let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4"), false).join(" ");
         assert!(args.contains("-c:v libx264"));
+        assert!(args.contains("-preset ultrafast"));
+        assert!(args.contains("-crf 26"));
+        assert!(args.contains("scale=w='min(1920,iw)'"), "1080p cap");
         assert!(args.contains("-pix_fmt yuv420p"));
         assert!(args.contains("+faststart"));
         assert!(args.contains("0:a:0?"), "аудио optional");
@@ -627,7 +643,7 @@ mod tests {
                 "lavfi",
                 "-i",
             ])
-            .arg("testsrc=size=320x240:rate=12:duration=2")
+            .arg("testsrc=size=320x240:rate=12:duration=3")
             .args(["-c:v", "libvpx-vp9", "-b:v", "200k"])
             .arg(&source)
             .status();
@@ -652,6 +668,43 @@ mod tests {
                 .path,
             media.path,
             "повтор берётся из кэша"
+        );
+    }
+
+    #[test]
+    fn clips_up_to_two_seconds_loop_without_concatenation() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("loop-direct.webm");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=320x240:rate=12:duration=1.5")
+            .args(["-c:v", "libvpx-vp9", "-b:v", "200k"])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let media = ensure_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .expect("прокси создан");
+        assert!(media.loop_hint, "клип до 2 с зацикливается");
+        let duration = media_duration(&media.path).expect("длительность прокси");
+        assert!(
+            duration < 4.0,
+            "клип до 2 с не должен склеиваться в 10 с, получено {duration}"
         );
     }
 

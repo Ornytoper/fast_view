@@ -179,6 +179,8 @@
 
     // Новый файл: 1) полностью останавливаем и освобождаем старый
     // пайплайн, 2) ждём 300 мс, 3) загружаем и запускаем новый.
+    // Для первого источника старого пайплайна нет — не тратим эти 300 мс.
+    const firstSource = loadedUrl === null;
     let cancelled = false;
     loadedUrl = url;
     loadedElement = element;
@@ -190,10 +192,12 @@
       starting = false;
     }, 3000);
 
-    element.muted = true;
-    element.pause();
-    element.removeAttribute("src");
-    element.load(); // это полностью освобождает GStreamer-пайплайн
+    if (!firstSource) {
+      element.muted = true;
+      element.pause();
+      element.removeAttribute("src");
+      element.load(); // это полностью освобождает GStreamer-пайплайн
+    }
 
     let attempts = 0;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
@@ -294,10 +298,13 @@
       }, 2500);
     };
 
-    const releaseTimer = setTimeout(() => {
-      if (cancelled) return;
-      startPipeline(url);
-    }, 300);
+    const releaseTimer = setTimeout(
+      () => {
+        if (cancelled) return;
+        startPipeline(url);
+      },
+      firstSource ? 0 : 300,
+    );
 
     return () => {
       cancelled = true;
@@ -380,7 +387,7 @@
           class="media-video"
           bind:this={mediaEl}
           controls
-          preload="metadata"
+          preload="auto"
           muted={MAC_WEBVIEW ? false : autoplayVideo}
           playsinline
         ></video>
@@ -498,7 +505,7 @@
           ? " · " + $t("archiveTruncated")
           : ""}
       </p>
-      {#if ["rpa", "zip", "7z"].includes(view.entry.ext ?? "")}
+      {#if ["rpa", "zip", "7z", "pck"].includes(view.entry.ext ?? "")}
         <div class="actions extract-row">
           <button
             type="button"

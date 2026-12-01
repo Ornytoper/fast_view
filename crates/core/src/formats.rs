@@ -170,6 +170,7 @@ pub fn list_archive(path: &Path) -> Result<ArchiveData, String> {
 
     match extension(path).as_deref() {
         Some("rpa") => list_rpa(path),
+        Some("pck") => crate::pck::list(path),
         Some("7z") => crate::archive_extract::list_7z(path),
         Some("rar") => list_rar(path),
         Some("zip") => list_zip(path),

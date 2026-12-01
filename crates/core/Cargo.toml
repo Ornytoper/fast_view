@@ -8,6 +8,7 @@ description = "Core (GUI-free) logic for fastview"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+aes = "0.8"
 infer = "0.19"
 mime_guess = "2"
 chardetng = "0.1"

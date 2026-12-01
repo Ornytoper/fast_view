@@ -139,6 +139,7 @@
       case "7z":
       case "rar":
       case "rpa":
+      case "pck":
         return "▣";
       default:
         return "·";

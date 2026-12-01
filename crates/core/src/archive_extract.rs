@@ -72,6 +72,9 @@ pub(crate) fn extract_limited(
         }
         Some("zip") => extract_zip(path, dest, password, limit, &mut progress),
         Some("7z") => extract_7z(path, dest, password, limit, &mut progress),
+        Some("pck") => {
+            crate::pck::extract_with_password(path, dest, password, limit, &mut progress)
+        }
         other => Err(format!("распаковка {other:?} не поддерживается")),
     };
     if result.is_err() && !dest_existed {

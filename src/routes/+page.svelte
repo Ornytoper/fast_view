@@ -667,7 +667,7 @@
 
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
-    else if (["rpa", "zip", "7z"].includes(entry.ext ?? "")) openExtractDialog(entry);
+    else if (["rpa", "zip", "7z", "pck"].includes(entry.ext ?? "")) openExtractDialog(entry);
     else void requestOpenExternal(entry.path, entry.name);
   }
 
