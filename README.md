@@ -4,7 +4,7 @@
 
 ## Статус
 
-Версия 1.21.6: просмотр файлов по Space, каталог, текст/код, изображения,
+Версия 1.21.7: просмотр файлов по Space, каталог, текст/код, изображения,
 PDF, офис, таблицы, архивы, шрифты, hex, настройки, ru/en,
 интеграция с Nautilus и Dolphin, выбор диска на Windows,
 сеть (SMB на всех платформах; на Linux ещё SFTP/WebDAV/NFS/AFP через GVfs).
@@ -13,10 +13,10 @@ PDF, офис, таблицы, архивы, шрифты, hex, настройк
 
 Готовые пакеты: `.deb` и `.AppImage` (см. релизы GitHub).
 
-    sudo apt install ./fastview_1.21.6_amd64.deb
+    sudo apt install ./fastview_1.21.7_amd64.deb
     # или
-    chmod +x fastview_1.21.6_amd64.AppImage
-    ./fastview_1.21.6_amd64.AppImage ~/Downloads
+    chmod +x fastview_1.21.7_amd64.AppImage
+    ./fastview_1.21.7_amd64.AppImage ~/Downloads
 
 Зависимости: `libwebkit2gtk-4.1-0`, `libgtk-3-0`.
 Рекомендуются: `ffmpeg` (видео и аудио-прокси), `libreoffice-core`
