@@ -221,7 +221,8 @@ fn build_mount_name(type_name: &str, mut items: Vec<(String, String)>) -> String
     format!("{type_name}:{pairs}")
 }
 
-/// Базовый каталог GVfs для текущего пользователя.
+/// Базовый каталог GVfs для текущего пользователя (только Linux).
+#[cfg(target_os = "linux")]
 pub fn gvfs_base() -> PathBuf {
     let uid = unsafe { libc::getuid() };
     PathBuf::from(format!("/run/user/{uid}/gvfs"))
@@ -229,6 +230,7 @@ pub fn gvfs_base() -> PathBuf {
 
 /// Возможные пути монтирования для URL (учётные данные влияют на имя:
 /// user/domain попадают в mount spec).
+#[cfg(target_os = "linux")]
 pub fn possible_mount_points(url: &Url, domain: Option<&str>, user: Option<&str>) -> Vec<PathBuf> {
     let base = gvfs_base();
     vec![

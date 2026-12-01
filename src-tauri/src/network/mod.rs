@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod backend;
+#[cfg(target_os = "linux")]
 pub mod gvfs;
 pub mod manager;
 pub mod types;
