@@ -83,6 +83,17 @@ const ru: Dictionary = {
   pasteShortcutHint: "Вставить текст в поле можно через Cmd+V",
   footer: "Space — закрыть · H — hex · ↑↓ — выбор · PgUp/PgDn — прокрутка · Enter — открыть",
   folderReason: "Папка — Enter, чтобы открыть (сетка превью появится позже)",
+  connectServer: "Подключиться к серверу",
+  username: "Имя пользователя",
+  domain: "Домен",
+  readOnly: "Только для чтения",
+  insecure: "Разрешить небезопасное подключение",
+  connecting: "Подключение…",
+  connect: "Подключить",
+  network: "Сеть",
+  mountedShares: "Подключённые шары",
+  unmount: "Отключить",
+  unmounted: "Ресурс отключён",
 };
 
 const en: Dictionary = {
@@ -164,6 +175,17 @@ const en: Dictionary = {
   pasteShortcutHint: "Use Cmd+V to paste text into the field",
   footer: "Space — close · H — hex · ↑↓ — select · PgUp/PgDn — scroll · Enter — open",
   folderReason: "Folder — press Enter to open (grid preview comes later)",
+  connectServer: "Connect to Server",
+  username: "Username",
+  domain: "Domain",
+  readOnly: "Read-only",
+  insecure: "Allow insecure connection",
+  connecting: "Connecting…",
+  connect: "Connect",
+  network: "Network",
+  mountedShares: "Mounted shares",
+  unmount: "Disconnect",
+  unmounted: "Share disconnected",
 };
 
 const dictionaries: Record<Locale, Dictionary> = { ru, en };

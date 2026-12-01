@@ -6,6 +6,7 @@
   import Breadcrumbs from "$lib/Breadcrumbs.svelte";
   import FileList from "$lib/FileList.svelte";
   import ContextMenu from "$lib/ContextMenu.svelte";
+  import ConnectServerDialog from "$lib/ConnectServerDialog.svelte";
   import Dialogs from "$lib/Dialogs.svelte";
   import PreviewPane from "$lib/PreviewPane.svelte";
   import StatusBar from "$lib/StatusBar.svelte";
@@ -18,6 +19,9 @@
     hexPreview,
     listDir,
     listDrives,
+    networkListMounts,
+    networkMount,
+    networkUnmount,
     openExternal,
     pastePaths,
     prefetch,
@@ -50,6 +54,7 @@
     DriveInfo,
     ExtractProgress,
     ExtractResult,
+    MountHandle,
     SelectModifiers,
     OpenRequest,
     PreviewState,
@@ -114,6 +119,12 @@
   let dialogError = $state<string | null>(null);
   let dialogBusy = $state(false);
   let extractProgress = $state<ExtractProgress | null>(null);
+
+  let connectDialogOpen = $state(false);
+  let connectPrefill = $state("");
+  let connectBusy = $state(false);
+  let connectError = $state<string | null>(null);
+  let mountedShares = $state<MountHandle[]>([]);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -651,6 +662,14 @@
   }
 
   async function handleOpenRequest(request: OpenRequest) {
+    // Сетевые адреса (smb://...) не открываются напрямую: показываем
+    // диалог подключения с подставленным адресом (как «Подключение к
+    // серверу» в Finder); уже смонтированную шару открываем по пути.
+    if (request.isNetwork) {
+      openConnectDialog(request.path);
+      return;
+    }
+
     const targetDir = request.isDir ? request.path : parentDir(request.path);
 
     // Папка уже открыта: не перечитываем её. В каталоге с 12k файлов
@@ -783,6 +802,47 @@
       x: Math.min(event.clientX, window.innerWidth - 250),
       y: Math.min(event.clientY, window.innerHeight - 180),
     };
+  }
+
+  function openConnectDialog(prefill = "") {
+    connectPrefill = prefill;
+    connectError = null;
+    connectDialogOpen = true;
+  }
+
+  async function handleConnect(
+    url: string,
+    username: string,
+    domain: string,
+    password: string,
+    readOnly: boolean,
+    insecure: boolean,
+  ) {
+    connectBusy = true;
+    connectError = null;
+    try {
+      const handle = await networkMount(url, { username, domain, password }, { readOnly, insecure });
+      connectDialogOpen = false;
+      mountedShares = await networkListMounts();
+      await loadDir(handle.mountPoint);
+    } catch (e) {
+      connectError = String(e);
+    } finally {
+      connectBusy = false;
+    }
+  }
+
+  async function handleUnmount(id: string) {
+    try {
+      await networkUnmount(id);
+      mountedShares = await networkListMounts();
+      showNotice($t("unmounted"));
+      // Если открытая папка была внутри отключённой шары, список обновится
+      // сам на следующей навигации; принудительно перечитываем текущую.
+      await refresh();
+    } catch (e) {
+      showNotice(String(e));
+    }
   }
 
   function openExtractDialog(entry: Entry) {
@@ -1104,6 +1164,14 @@
       return;
     }
 
+    if (connectDialogOpen) {
+      if (event.code === "Escape") {
+        event.preventDefault();
+        connectDialogOpen = false;
+      }
+      return;
+    }
+
     if (event.code === "F2" && current) {
       event.preventDefault();
       openRenameDialog(current);
@@ -1340,6 +1408,10 @@
           getSettings().catch(() => null),
         ]);
         if (config) applySettings(config);
+        // Подключённые шары — для панели в шапке; ошибка не мешает запуску.
+        void networkListMounts()
+          .then((mounts) => (mountedShares = mounts))
+          .catch(() => {});
         // Предки стартовой папки в истории: «Назад» поднимается до корня.
         seedHistory(initial.dir);
         await loadDir(initial.dir, initial.file ?? undefined, initial.openPreview);
@@ -1417,6 +1489,15 @@
             (event.currentTarget as HTMLElement).blur();
             goUp();
           }}>↑</button
+        >
+        <button
+          class="connect"
+          type="button"
+          title={$t("connectServer")}
+          onclick={(event) => {
+            (event.currentTarget as HTMLElement).blur();
+            openConnectDialog();
+          }}>{$t("connectServer")}</button
         >
       </div>
       <div class="tools-row">
@@ -1512,6 +1593,24 @@
           }}>{$locale === "ru" ? "EN" : "RU"}</button
         >
       </div>
+      {#if mountedShares.length > 0}
+        <div class="mounts-row">
+          {#each mountedShares as share (share.id)}
+            <span class="mount-chip" title={share.url}>
+              <span class="mount-name">{share.url}</span>
+              <button
+                type="button"
+                class="mount-eject"
+                title={$t("unmount")}
+                onclick={(event) => {
+                  (event.currentTarget as HTMLElement).blur();
+                  void handleUnmount(share.id);
+                }}>⏏</button
+              >
+            </span>
+          {/each}
+        </div>
+      {/if}
     </header>    <aside class="list-pane">
       {#if listError}
         <p class="error list-error">{listError}</p>
@@ -1595,5 +1694,15 @@
     onrunNewFolder={() => void runNewFolder()}
     onrunDelete={() => void runDelete()}
     onconfirmOpen={() => void confirmOpenExternal()}
+  />
+{/if}
+
+{#if connectDialogOpen}
+  <ConnectServerDialog
+    busy={connectBusy}
+    error={connectError}
+    onclose={() => (connectDialogOpen = false)}
+    onsubmit={(url, username, domain, password, readOnly, insecure) =>
+      void handleConnect(url, username, domain, password, readOnly, insecure)}
   />
 {/if}

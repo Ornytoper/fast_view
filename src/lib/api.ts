@@ -4,6 +4,11 @@ import type {
   DriveInfo,
   Entry,
   ExtractResult,
+  MountHandle,
+  MountOptions,
+  NetworkCredentials,
+  NetworkFavorite,
+  NetworkShare,
   OpenRequest,
   PreviewPayload,
   Settings,
@@ -53,3 +58,16 @@ export const trashPaths = (paths: string[]) =>
   invoke<void>("trash_paths", { paths });
 export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
   invoke<string[]>("paste_paths", { paths, destDir, cut });
+
+export const networkSupportedSchemes = () =>
+  invoke<string[]>("network_supported_schemes");
+export const networkMount = (
+  url: string,
+  creds: NetworkCredentials = {},
+  options: MountOptions = { readOnly: false, insecure: false },
+) => invoke<MountHandle>("network_mount", { url, ...creds, options });
+export const networkUnmount = (id: string) =>
+  invoke<void>("network_unmount", { id });
+export const networkListShares = (url: string) =>
+  invoke<NetworkShare[]>("network_list_shares", { url });
+export const networkListMounts = () => invoke<MountHandle[]>("network_list_mounts");

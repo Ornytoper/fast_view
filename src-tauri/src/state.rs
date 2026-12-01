@@ -12,6 +12,7 @@ use fastview_core::{
 };
 
 use crate::media_server::MediaServer;
+use crate::network::{MountHandle, NetworkManager};
 
 pub const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 
@@ -27,6 +28,7 @@ pub struct AppState {
     cache_dir: PathBuf,
     office_lock: Arc<Mutex<()>>,
     media: OnceLock<Option<MediaServer>>,
+    network: Arc<NetworkManager>,
 }
 
 fn default_cache_dir() -> PathBuf {
@@ -53,6 +55,7 @@ impl Default for AppState {
             cache_dir,
             office_lock: Arc::new(Mutex::new(())),
             media: OnceLock::new(),
+            network: Arc::new(NetworkManager::new()),
         }
     }
 }
@@ -155,6 +158,32 @@ impl AppState {
             .get_or_init(|| MediaServer::start().ok())
             .as_ref()
             .map(|server| server.url_for(path))
+    }
+
+    pub fn network(&self) -> &Arc<NetworkManager> {
+        &self.network
+    }
+
+    /// Добавляет mount-point сетевого ресурса в whitelist.
+    pub fn allow_mount(&self, handle: &MountHandle) {
+        // Канонизируем: is_allowed сравнивает канонические пути.
+        let point = handle
+            .mount_point
+            .canonicalize()
+            .unwrap_or_else(|_| handle.mount_point.clone());
+        let mut roots = self.roots.lock().unwrap();
+        if !roots.contains(&point) {
+            roots.push(point);
+        }
+    }
+
+    /// Убирает mount-point из whitelist.
+    pub fn remove_mount(&self, mount_point: &Path) {
+        let canonical = mount_point
+            .canonicalize()
+            .unwrap_or_else(|_| mount_point.to_path_buf());
+        let mut roots = self.roots.lock().unwrap();
+        roots.retain(|root| root != &canonical && root != mount_point);
     }
 }
 

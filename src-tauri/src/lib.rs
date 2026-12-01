@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod dbus;
 mod media_server;
+mod network;
 mod office;
 mod protocol;
 mod range;
@@ -206,7 +207,12 @@ pub fn run() {
             commands::paste_paths,
             commands::get_settings,
             commands::set_settings,
-            commands::resolve_path
+            commands::resolve_path,
+            commands::network_supported_schemes,
+            commands::network_mount,
+            commands::network_unmount,
+            commands::network_list_shares,
+            commands::network_list_mounts
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

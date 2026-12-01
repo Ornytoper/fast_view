@@ -146,6 +146,45 @@ export type OpenRequest = {
   path: string;
   openPreview: boolean;
   isDir: boolean;
+  isNetwork: boolean;
+};
+
+export type NetworkCredentials = {
+  username?: string;
+  domain?: string;
+  password?: string;
+};
+
+export type MountOptions = {
+  readOnly: boolean;
+  insecure: boolean;
+};
+
+export type MountHandle = {
+  id: string;
+  url: string;
+  mountPoint: string;
+  backend: string;
+};
+
+export type NetworkShare = {
+  name: string;
+  url: string;
+};
+
+export type NetworkFavorite = {
+  id: string;
+  displayName: string;
+  url: string;
+  username?: string;
+  domain?: string;
+  options: MountOptions;
+};
+
+export type DiscoveredService = {
+  name: string;
+  scheme: string;
+  url: string;
 };
 
 export type PreviewState =
