@@ -113,7 +113,7 @@ export type PreviewPayload =
   | PdfPreview
   | UnsupportedPreview;
 
-export type Settings = {
+  export type Settings = {
   sortKey: "name" | "size" | "modified";
   sortDesc: boolean;
   showHidden: boolean;
@@ -122,6 +122,7 @@ export type Settings = {
   lastExtractDir: string;
   hoverAutoplay: boolean;
   lastDir?: string;
+  networkFavorites?: NetworkFavorite[];
 };
 
 export type ExtractResult = {

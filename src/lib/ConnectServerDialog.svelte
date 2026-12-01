@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NetworkShare } from "./types";
+  import type { NetworkFavorite, NetworkShare } from "./types";
   import { t } from "./i18n";
 
   type Props = {
@@ -8,8 +8,11 @@
     initialUrl?: string;
     /** Список шар после обзора сервера; null — форма адреса/учётных данных. */
     shares: NetworkShare[] | null;
+    favorites: NetworkFavorite[];
     onclose: () => void;
     onback: () => void;
+    onpickfavorite: (favorite: NetworkFavorite) => void;
+    ondeletefavorite: (favorite: NetworkFavorite) => void;
     onsubmit: (
       url: string,
       username: string,
@@ -25,8 +28,11 @@
     error,
     initialUrl = "",
     shares,
+    favorites,
     onclose,
     onback,
+    onpickfavorite,
+    ondeletefavorite,
     onsubmit,
   }: Props = $props();
 
@@ -83,6 +89,31 @@
   >
     {#if shares === null}
       <h3>{$t("connectServer")}</h3>
+      {#if favorites.length > 0}
+        <div class="fav-header">{$t("favorites")}</div>
+        <div class="shares-list">
+          {#each favorites as favorite (favorite.id)}
+            <div class="share-row fav-row">
+              <button
+                type="button"
+                class="fav-connect"
+                disabled={busy}
+                onclick={() => onpickfavorite(favorite)}
+              >
+                <span class="share-name">{favorite.displayName}</span>
+                <span class="share-url">{favorite.url}</span>
+              </button>
+              <button
+                type="button"
+                class="fav-delete"
+                title={$t("delete")}
+                disabled={busy}
+                onclick={() => ondeletefavorite(favorite)}
+              >✕</button>
+            </div>
+          {/each}
+        </div>
+      {/if}
       <form onsubmit={handleSubmit}>
         <label class="field">
           URL

@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -50,11 +49,7 @@ impl NetworkBackend for GvfsBackend {
         }
         cmd.arg(&mount_url);
 
-        let output = run_gio_command(
-            &mut cmd,
-            creds.password.as_deref().filter(|p| !p.is_empty()),
-            MOUNT_TIMEOUT,
-        )?;
+        let output = run_gio_command(&mut cmd, &creds, MOUNT_TIMEOUT)?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -104,8 +99,11 @@ impl NetworkBackend for GvfsBackend {
         let mut mount_error: Option<String> = None;
         let mut mount_cmd = Command::new("gio");
         mount_cmd.arg("mount").arg(server.as_str());
-        if let Ok(output) = run_gio_command(&mut mount_cmd, None, MOUNT_TIMEOUT)
-            && !output.status.success()
+        if let Ok(output) = run_gio_command(
+            &mut mount_cmd,
+            &NetworkCredentials::default(),
+            BROWSE_TIMEOUT,
+        ) && !output.status.success()
         {
             mount_error = Some(String::from_utf8_lossy(&output.stderr).trim().into());
         }
@@ -113,7 +111,11 @@ impl NetworkBackend for GvfsBackend {
         // Список шар: полный URI на каждую (-u) вместе со скрытыми (-h).
         let mut list_cmd = Command::new("gio");
         list_cmd.args(["list", "-h", "-u"]).arg(server.as_str());
-        let output = match run_gio_command(&mut list_cmd, None, BROWSE_TIMEOUT) {
+        let output = match run_gio_command(
+            &mut list_cmd,
+            &NetworkCredentials::default(),
+            BROWSE_TIMEOUT,
+        ) {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -218,16 +220,22 @@ fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
     format!("{scheme}://{auth}{host}{path}")
 }
 
-/// Запускает gio-команду с таймаутом; пароль подаётся в stdin при запросе.
-/// (У gio CLI нет опции для пароля: если gvfs откроет интерактивный D-Bus
-/// диалог, stdin-подход может не сработать — тогда сработает таймаут.)
+/// Запускает gio-команду с таймаутом и отвечает на приглашения в stdout.
+///
+/// gio tool запрашивает учётные данные через `prompt_for`, читая строки из
+/// stdin и печатая маркеры-приглашения `User:`, `Domain:`, `Password:`
+/// (эти слова не локализуются, см. gio-tool-mount.c). Ридер-поток следит
+/// за потоком stdout и отвечает нужным значением на каждое приглашение.
 fn run_gio_command(
     cmd: &mut Command,
-    password: Option<&str>,
+    creds: &NetworkCredentials,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
+    let password = creds.password.clone().filter(|p| !p.is_empty());
+    let has_creds = password.is_some();
+
     let mut child = cmd
-        .stdin(if password.is_some() {
+        .stdin(if has_creds {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -237,34 +245,121 @@ fn run_gio_command(
         .spawn()
         .map_err(|e| format!("gio failed: {e}"))?;
 
-    if let Some(password) = password {
-        // GVfs обычно запрашивает пароль через stderr/stdout.
-        // Простая эвристика: пишем пароль сразу после небольшой задержки.
-        // Более надёжная реализация требует pty или D-Bus.
-        std::thread::sleep(Duration::from_millis(300));
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(password.as_bytes());
-            let _ = stdin.write_all(b"\n");
+    // Ридер-поток: сканирует stdout gio и отвечает на приглашения.
+    let reader = child.stdout.take().map(|stdout| {
+        let stdin = child.stdin.take();
+        let user = creds.username.clone().unwrap_or_default();
+        let domain = creds.domain.clone().unwrap_or_default();
+        let password = password.clone().unwrap_or_default();
+        std::thread::spawn(move || {
+            answer_gio_prompts(stdout, stdin, &user, &domain, &password);
+        })
+    });
+
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
+    loop {
+        match child.try_wait().map_err(|e| format!("gio failed: {e}"))? {
+            Some(_) => break,
+            None if started.elapsed() >= timeout => {
+                timed_out = true;
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 
-    let started = std::time::Instant::now();
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("gio failed: {e}"))?;
+    // Ридер может остаться висеть до закрытия stdout — не даём ему пережить
+    // дедлайн: kill уже сделал pipe EOF, поток завершится сам.
+    if timed_out {
+        if let Some(handle) = reader {
+            let _ = handle.join();
+        }
+        return Err(format!(
+            "gio did not finish in {} seconds (wrong credentials or interactive prompt?)",
+            timeout.as_secs()
+        ));
+    }
+    let _ = reader;
+    Ok(output)
+}
+
+/// Отвечает на приглашения gio в stdout: появление маркера `\nUser`,
+/// `\nDomain` или `\nPassword` (строки-приглашения не локализуются) —
+/// пишем соответствующее значение в stdin. Приглашения печатаются без
+/// перевода строки ("Password: "), поэтому читаем побайтово.
+/// Пустое значение в ответ заставляет gio прервать монтирование, поэтому
+/// отвечаем только когда значение есть.
+fn answer_gio_prompts(
+    stdout: std::process::ChildStdout,
+    stdin: Option<std::process::ChildStdin>,
+    user: &str,
+    domain: &str,
+    password: &str,
+) {
+    use std::io::{Read, Write};
+
+    let mut stdin = match stdin {
+        Some(stdin) => stdin,
+        None => return, // без учётных данных gio прервётся сам на первом приглашении
+    };
+
+    let mut answered_user = false;
+    let mut answered_domain = false;
+    let mut answered_password = false;
+    // Окно последних байт вывода: маркер ищем на границе перевода строки.
+    let mut window = String::new();
+
+    let mut answer = |answered: &mut bool, marker: &str, value: &str, window: &str| {
+        if *answered || value.is_empty() {
+            return false;
+        }
+        let preceded = window.len() == marker.len()
+            || window
+                .strip_suffix(marker)
+                .is_some_and(|prefix| prefix.ends_with('\n'));
+        if preceded {
+            *answered = true;
+            let _ = stdin.write_all(value.as_bytes());
+            let _ = stdin.write_all(b"\n");
+            let _ = stdin.flush();
+        }
+        preceded
+    };
+
+    let mut byte = [0u8; 1];
+    let mut stdout = stdout;
     loop {
-        match child.try_wait().map_err(|e| format!("gio failed: {e}"))? {
-            Some(_) => {
-                return child
-                    .wait_with_output()
-                    .map_err(|e| format!("gio failed: {e}"));
-            }
-            None if started.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "gio did not finish in {} seconds (interactive password prompt?)",
-                    timeout.as_secs()
-                ));
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
+        match stdout.read(&mut byte) {
+            Ok(0) | Err(_) => return, // stdout закрыт — gio закончил
+            Ok(_) => {}
+        }
+        let ch = byte[0] as char;
+        if ch.is_ascii() {
+            window.push(ch);
+        } else {
+            // Небезопасная для char последовательность — сбрасываем окно,
+            // маркеры ASCII и так не пересекут границу.
+            window.clear();
+            continue;
+        }
+        if window.len() > 64 {
+            let cut = window.len() - 64;
+            window.drain(..cut);
+        }
+
+        // Приглашения идут в порядке: User → Domain → Password.
+        if !answered_user {
+            answered_user = answer(&mut answered_user, "User", user, &window);
+        } else if !answered_domain {
+            answered_domain = answer(&mut answered_domain, "Domain", domain, &window);
+        } else if !answered_password {
+            answered_password = answer(&mut answered_password, "Password", password, &window);
         }
     }
 }

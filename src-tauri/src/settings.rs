@@ -5,12 +5,16 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::network::types::NetworkFavorite;
+
 const SORT_KEYS: &[&str] = &["name", "size", "modified"];
 const LOCALES: &[&str] = &["", "ru", "en"];
 pub const MIN_ICON_SIZE: u32 = 16;
 pub const MAX_ICON_SIZE: u32 = 96;
+/// Избранных серверов не больше, чем уместится в диалоге.
+pub const MAX_NETWORK_FAVORITES: usize = 20;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub sort_key: String,
@@ -22,6 +26,8 @@ pub struct Settings {
     pub hover_autoplay: bool,
     /// Последняя открытая папка: приложение стартует с неё.
     pub last_dir: String,
+    /// Избранные сетевые серверы (без пароля).
+    pub network_favorites: Vec<NetworkFavorite>,
 }
 
 impl Default for Settings {
@@ -35,6 +41,7 @@ impl Default for Settings {
             last_extract_dir: String::new(),
             hover_autoplay: true,
             last_dir: String::new(),
+            network_favorites: Vec::new(),
         }
     }
 }
@@ -72,6 +79,12 @@ impl Settings {
             self.locale.clear();
         }
         self.icon_size = self.icon_size.clamp(MIN_ICON_SIZE, MAX_ICON_SIZE);
+        if self.network_favorites.len() > MAX_NETWORK_FAVORITES {
+            self.network_favorites.truncate(MAX_NETWORK_FAVORITES);
+        }
+        self.network_favorites.retain(|favorite| {
+            crate::network::is_supported(&favorite.url) && !favorite.display_name.is_empty()
+        });
         self
     }
 
@@ -108,6 +121,7 @@ mod tests {
             last_extract_dir: "/tmp/out".into(),
             hover_autoplay: false,
             last_dir: "/tmp/in".into(),
+            network_favorites: Vec::new(),
         };
         settings.save_to(&path).unwrap();
 
@@ -133,6 +147,7 @@ mod tests {
             last_extract_dir: String::new(),
             hover_autoplay: true,
             last_dir: String::new(),
+            network_favorites: Vec::new(),
         }
         .normalized();
 

@@ -57,6 +57,7 @@
     ExtractResult,
     MountHandle,
     NetworkShare,
+    NetworkFavorite,
     SelectModifiers,
     OpenRequest,
     PreviewState,
@@ -128,6 +129,7 @@
   let connectError = $state<string | null>(null);
   let connectShares = $state<NetworkShare[] | null>(null);
   let mountedShares = $state<MountHandle[]>([]);
+  let networkFavorites = $state<NetworkFavorite[]>([]);
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
 
@@ -220,6 +222,7 @@
     localePref = config.locale;
     lastExtractDir = config.lastExtractDir ?? "";
     hoverAutoplay = config.hoverAutoplay ?? true;
+    networkFavorites = config.networkFavorites ?? [];
     locale.set(
       config.locale === "ru" || config.locale === "en"
         ? config.locale
@@ -240,6 +243,7 @@
         lastExtractDir,
         hoverAutoplay,
         lastDir: dir,
+        networkFavorites,
       }).catch(() => {});
     }, 200);
   }
@@ -853,6 +857,7 @@
       const handle = await networkMount(url, { username, domain, password }, { readOnly, insecure });
       connectDialogOpen = false;
       connectShares = null;
+      addNetworkFavorite(url, username, domain, readOnly, insecure);
       mountedShares = await networkListMounts();
       await loadDir(handle.mountPoint);
     } catch (e) {
@@ -860,6 +865,59 @@
     } finally {
       connectBusy = false;
     }
+  }
+
+  /// Успешное подключение запоминается в избранном (без пароля).
+  function addNetworkFavorite(
+    url: string,
+    username: string,
+    domain: string,
+    readOnly: boolean,
+    insecure: boolean,
+  ) {
+    const id = networkFavoriteId(url, username);
+    if (networkFavorites.some((favorite) => favorite.id === id)) return;
+    const parsed = new URL(url);
+    const host = parsed.host;
+    const share = parsed.pathname.replace(/^\//, "").split("/")[0] || "";
+    networkFavorites = [
+      ...networkFavorites,
+      {
+        id,
+        displayName: share ? `${share} on ${host}` : host,
+        url,
+        username: username || undefined,
+        domain: domain || undefined,
+        options: { readOnly, insecure },
+      },
+    ];
+    persistSettings();
+  }
+
+  function removeNetworkFavorite(id: string) {
+    networkFavorites = networkFavorites.filter((favorite) => favorite.id !== id);
+    persistSettings();
+  }
+
+  function connectFavorite(favorite: NetworkFavorite) {
+    void handleConnect(
+      favorite.url,
+      favorite.username ?? "",
+      favorite.domain ?? "",
+      "",
+      favorite.options.readOnly,
+      favorite.options.insecure,
+    );
+  }
+
+  /// Стабильный id избранного: url + пользователь.
+  function networkFavoriteId(url: string, username: string): string {
+    const input = `${url}|${username}`;
+    let hash = 5381;
+    for (let index = 0; index < input.length; index++) {
+      hash = ((hash << 5) + hash + input.charCodeAt(index)) >>> 0;
+    }
+    return hash.toString(16).padStart(8, "0");
   }
 
   async function handleUnmount(id: string) {
@@ -1733,11 +1791,14 @@
     error={connectError}
     initialUrl={connectPrefill}
     shares={connectShares}
+    favorites={networkFavorites}
     onclose={() => (connectDialogOpen = false)}
     onback={() => {
       connectShares = null;
       connectError = null;
     }}
+    onpickfavorite={(favorite) => connectFavorite(favorite)}
+    ondeletefavorite={(favorite) => removeNetworkFavorite(favorite.id)}
     onsubmit={(url, username, domain, password, readOnly, insecure) =>
       void handleConnect(url, username, domain, password, readOnly, insecure)}
   />

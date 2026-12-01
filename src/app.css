@@ -273,6 +273,54 @@ button {
   max-width: 380px;
 }
 
+.fav-header {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.fav-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 2px;
+}
+
+.fav-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  border-radius: 6px;
+}
+
+.fav-connect:hover:not(:disabled) {
+  background: var(--border);
+}
+
+.fav-delete {
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.fav-delete:hover:not(:disabled) {
+  color: #fff;
+  background: var(--border);
+  border-radius: 6px;
+}
+
 .file-list {
   overflow-y: auto;
   flex: 1;

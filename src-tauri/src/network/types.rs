@@ -13,7 +13,7 @@ pub struct NetworkCredentials {
 }
 
 /// Опции монтирования.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MountOptions {
     pub read_only: bool,
@@ -40,7 +40,7 @@ pub struct NetworkShare {
 }
 
 /// Сохраняемый избранный сервер (без пароля).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkFavorite {
     pub id: String,
