@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { t } from "$lib/i18n";
-  import type { Entry } from "$lib/types";
+  import { t } from "#lib/i18n.ts";
+  import type { Entry } from "#lib/types.ts";
 
   let {
     menu,

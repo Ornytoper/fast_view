@@ -68,6 +68,9 @@ impl NetworkBackend for MacosBackend {
         }
 
         let source = mount_url(host, &share, &creds);
+        // Внимание: `mount_smbfs` принимает пароль только в URL/argv, поэтому
+        // он попадает в список процессов на время вызова (ограничение
+        // mount_smbfs; NetFS/FFI пока не подключены).
         let dir_string = dir.to_string_lossy().into_owned();
         let mut args: Vec<&str> = Vec::new();
         if creds.password.as_deref().unwrap_or("").is_empty() {

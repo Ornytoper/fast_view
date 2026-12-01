@@ -8,7 +8,9 @@ description = "Core (GUI-free) logic for fastview"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 aes = "0.8"
+md-5 = "0.10"
 infer = "0.19"
 mime_guess = "2"
 chardetng = "0.1"
@@ -19,7 +21,7 @@ zip = { version = "9", default-features = false, features = ["aes-crypto", "defl
 tar = "0.4"
 flate2 = "1"
 serde-pickle = "1"
-sevenz-rust = { version = "0.6", features = ["aes256"] }
+sevenz-rust2 = "0.27"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

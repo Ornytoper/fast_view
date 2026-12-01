@@ -1,6 +1,6 @@
 {
   "name": "fastview",
-  "version": "1.21.5",
+  "version": "1.21.6",
   "description": "Quick file preview for Linux",
   "type": "module",
   "scripts": {
@@ -20,14 +20,18 @@
     "pdfjs-dist": "^6.5.438"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.10",
-    "@sveltejs/kit": "^2.65.1",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/kit": "^3.4.1",
     "@sveltejs/vite-plugin-svelte": "^7.1.2",
     "@tauri-apps/cli": "^2",
     "playwright-core": "^1.65.1",
-    "svelte": "^5.56.3",
-    "svelte-check": "^4.6.0",
+    "svelte": "^5.57.2",
+    "svelte-check": "^4.7.5",
     "typescript": "~6.0.3",
     "vite": "^8.0.16"
+  },
+  "imports": {
+    "#lib": "./src/lib/index.js",
+    "#lib/*": "./src/lib/*"
   }
 }

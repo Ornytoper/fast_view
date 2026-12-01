@@ -38,7 +38,7 @@ const ARCHIVE_EXTS: &[&str] = &[
     "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "rpa", "pck",
 ];
 const IMAGE_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico",
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico", "rpgmvp",
 ];
 const AUDIO_EXTS: &[&str] = &[
     "mp3", "ogg", "oga", "ogx", "wav", "flac", "m4a", "m4b", "opus", "aac", "weba", "aif", "aiff",
@@ -152,6 +152,10 @@ pub fn is_probably_text(head: &[u8]) -> bool {
 }
 
 pub fn mime_for_path(path: &Path) -> String {
+    if extension(path).as_deref() == Some("rpgmvp") {
+        // Содержимое — PNG после расшифровки.
+        return "image/png".into();
+    }
     mime_guess::from_path(path)
         .first_or_octet_stream()
         .essence_str()
@@ -159,6 +163,9 @@ pub fn mime_for_path(path: &Path) -> String {
 }
 
 pub fn detect_mime(path: &Path, head: &[u8]) -> String {
+    if extension(path).as_deref() == Some("rpgmvp") {
+        return "image/png".into();
+    }
     if let Some(kind) = infer::get(head) {
         return kind.mime_type().to_string();
     }
@@ -244,6 +251,13 @@ mod tests {
         let head = b"\x89PNG\r\n\x1a\n";
         let c = classify(Path::new("pixel.png"), head, false);
         assert_eq!(c.kind, FileKind::Image);
+    }
+
+    #[test]
+    fn rpgmvp_is_png_image() {
+        let c = classify(Path::new("GameOver.rpgmvp"), b"RPGMV\x00\x00\x00", false);
+        assert_eq!(c.kind, FileKind::Image);
+        assert_eq!(c.mime, "image/png");
     }
 
     #[test]

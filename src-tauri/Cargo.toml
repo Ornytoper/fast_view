@@ -32,6 +32,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tauri-plugin-dialog = "2"
 trash = "5"
 libc = "0.2"
+zeroize = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Перечисление логических дисков для селектора в топ-панели.

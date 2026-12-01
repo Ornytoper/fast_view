@@ -59,7 +59,10 @@ impl NetworkBackend for GvfsBackend {
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("gio mount failed: {}", stderr.trim()));
+            return Err(format!(
+                "gio mount failed: {}",
+                redact_stderr(stderr.trim(), &creds)
+            ));
         }
 
         let mount_point = find_mount_point(url, &creds, MOUNT_POINT_TIMEOUT)?;
@@ -113,7 +116,10 @@ impl NetworkBackend for GvfsBackend {
         if let Ok(output) = run_gio_command(&mut mount_cmd, creds, BROWSE_TIMEOUT)
             && !output.status.success()
         {
-            mount_error = Some(String::from_utf8_lossy(&output.stderr).trim().into());
+            mount_error = Some(redact_stderr(
+                String::from_utf8_lossy(&output.stderr).trim(),
+                creds,
+            ));
         }
 
         // Список шар: полный URI на каждую (-u) вместе со скрытыми (-h).
@@ -123,7 +129,7 @@ impl NetworkBackend for GvfsBackend {
         let output = match run_gio_plain(&mut list_cmd, BROWSE_TIMEOUT) {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
-                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                let stderr = redact_stderr(String::from_utf8_lossy(&output.stderr).trim(), creds);
                 return Err(mount_error.unwrap_or_else(|| {
                     if stderr.is_empty() {
                         "gio list failed".into()
@@ -250,13 +256,26 @@ fn parse_network_info(text: &str) -> Vec<DiscoveredService> {
 }
 
 fn gio_available() -> bool {
-    Command::new("gio")
-        .arg("version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    let mut command = Command::new("gio");
+    command.arg("version");
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    super::process::run(&mut command, Duration::from_secs(5))
+        .ok()
+        .is_some_and(|run| !run.timed_out && run.output.status.success())
+}
+
+/// Убирает пароль из текста ошибки/stderr, чтобы он не попал в UI и логи.
+fn redact_stderr(text: &str, creds: &NetworkCredentials) -> String {
+    let Some(password) = creds
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    else {
+        return text.to_string();
+    };
+    text.replace(password, "***")
 }
 
 /// Человекочитаемое имя шары из её URI: последний сегмент пути.

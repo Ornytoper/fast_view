@@ -19,6 +19,7 @@ const HTML_CSP: &str =
 use tauri::{AppHandle, Manager};
 
 use fastview_core::classify::mime_for_path;
+use fastview_core::rpgmvp;
 
 use crate::range::{parse_range, read_range};
 use crate::state::AppState;
@@ -217,7 +218,8 @@ fn thumbnail_cached(
         return Some((*hit).clone());
     }
 
-    let data = thumbnail(canonical, size)?;
+    let search_root = app.state::<AppState>().deepest_allowed_ancestor(canonical);
+    let data = thumbnail(canonical, size, search_root.as_deref())?;
     if std::fs::create_dir_all(&directory).is_ok() {
         // Пишем во временный файл и переименовываем: параллельный читатель
         // не увидит недописанный PNG.
@@ -292,6 +294,19 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         };
     }
 
+    // RPG Maker MV: отдаём расшифрованный PNG. Range для картинок не нужен.
+    // Поиск `System.json` ограничиваем разрешённым корнем.
+    if rpgmvp::is_encrypted_image(&canonical) {
+        let search_root = app.state::<AppState>().deepest_allowed_ancestor(&canonical);
+        return match rpgmvp::decode(&canonical, search_root.as_deref()) {
+            Ok(data) if data.len() as u64 <= MAX_INLINE_BYTES => {
+                file_response("image/png".into(), data)
+            }
+            Ok(_) => plain(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+            Err(_) => plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad rpgmvp"),
+        };
+    }
+
     let mime = mime_for_path(&canonical);
     let range = request
         .headers()
@@ -361,8 +376,30 @@ fn apply_content_policy(
 }
 
 /// Уменьшенная PNG-копия для списка файлов.
-fn thumbnail(path: &Path, size: u32) -> Option<Vec<u8>> {
+fn thumbnail(path: &Path, size: u32, search_root: Option<&Path>) -> Option<Vec<u8>> {
+    if rpgmvp::is_encrypted_image(path) {
+        let data = rpgmvp::decode(path, search_root).ok()?;
+        return thumbnail_from_bytes(&data, size);
+    }
     thumbnail_in_process(path, size).or_else(|| thumbnail_ffmpeg(path, size))
+}
+
+fn thumbnail_from_bytes(data: &[u8], size: u32) -> Option<Vec<u8>> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let (width, height) = reader.into_dimensions().ok()?;
+    if u64::from(width) * u64::from(height) > MAX_THUMB_PIXELS {
+        return None;
+    }
+
+    let image = image::load_from_memory(data).ok()?;
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image
+        .thumbnail(size, size)
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .ok()?;
+    Some(buffer.into_inner())
 }
 
 fn thumbnail_in_process(path: &Path, size: u32) -> Option<Vec<u8>> {
@@ -433,6 +470,7 @@ fn plain(status: StatusCode, message: &str) -> Response<Vec<u8>> {
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(message.as_bytes().to_vec())
         .unwrap()
 }
@@ -523,7 +561,7 @@ mod tests {
             return;
         }
 
-        let data = thumbnail(&avif, 40).expect("миниатюра через ffmpeg");
+        let data = thumbnail(&avif, 40, None).expect("миниатюра через ffmpeg");
         assert!(data.starts_with(b"\x89PNG"));
         let image = image::load_from_memory(&data).unwrap();
         assert!(image.width() <= 40 && image.height() <= 40);
@@ -552,7 +590,7 @@ mod tests {
         let image = image::RgbImage::from_fn(400, 200, |x, y| image::Rgb([x as u8, y as u8, 0]));
         image.save(&path).unwrap();
 
-        let data = thumbnail(&path, 48).expect("thumbnail");
+        let data = thumbnail(&path, 48, None).expect("thumbnail");
         let decoded = image::load_from_memory(&data).unwrap();
         assert!(decoded.width() <= 48);
         assert!(decoded.height() <= 48);
@@ -563,6 +601,6 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("note.txt");
         std::fs::write(&path, b"not an image").unwrap();
-        assert!(thumbnail(&path, 48).is_none());
+        assert!(thumbnail(&path, 48, None).is_none());
     }
 }

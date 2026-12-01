@@ -18,8 +18,12 @@ pub fn is_supported(url: &str) -> bool {
 
 /// Нормализует URL: убирает опасные пути, проверяет схему.
 pub fn normalize(url: &str) -> Result<Url, String> {
-    // Url::parse нормализует `..`, поэтому проверяем исходную строку до парсинга.
+    // Url::parse нормализует `..`, поэтому проверяем исходную строку до
+    // парсинга — включая percent-encoded `%2e%2e`.
     if url.contains("..") || url.contains('\\') {
+        return Err("URL contains unsafe path components".into());
+    }
+    if percent_decode(url).contains("..") {
         return Err("URL contains unsafe path components".into());
     }
     let parsed = Url::parse(url).map_err(|e| format!("invalid URL: {e}"))?;

@@ -419,6 +419,32 @@ check(
 await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 
+// PgUp/PgDn при закрытом превью двигают курсор по списку
+const cursorIndex = () =>
+  page.evaluate(() =>
+    [...document.querySelectorAll(".row")].findIndex((row) =>
+      row.classList.contains("cursor"),
+    ),
+  );
+const pageRows = await page.locator(".row").count();
+const pageBefore = await cursorIndex();
+await page.keyboard.press("PageDown");
+await page.waitForTimeout(250);
+const pageDownIndex = await cursorIndex();
+check(
+  "PgDown двигает курсор по списку",
+  pageDownIndex === Math.min(pageRows - 1, pageBefore + 10),
+  `${pageBefore} -> ${pageDownIndex}`,
+);
+await page.keyboard.press("PageUp");
+await page.waitForTimeout(250);
+const pageUpIndex = await cursorIndex();
+check(
+  "PgUp возвращает курсор",
+  pageUpIndex === Math.max(0, pageDownIndex - 10),
+  `${pageDownIndex} -> ${pageUpIndex}`,
+);
+
 console.log("page errors:", errors.length ? errors : "none");
 await browser.close();
 server.close();

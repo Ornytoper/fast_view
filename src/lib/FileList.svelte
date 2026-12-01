@@ -97,6 +97,7 @@
       case "webp":
       case "svg":
       case "avif":
+      case "rpgmvp":
         return "▧";
       case "pdf":
       case "doc":

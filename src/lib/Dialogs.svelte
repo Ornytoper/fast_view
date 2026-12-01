@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { t } from "$lib/i18n";
-  import type { Dialog, ExtractProgress } from "$lib/types";
+  import { t } from "#lib/i18n.ts";
+  import type { Dialog, ExtractProgress } from "#lib/types.ts";
 
   let {
     dialog,

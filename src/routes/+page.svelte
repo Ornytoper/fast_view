@@ -3,13 +3,13 @@
   import { listen } from "@tauri-apps/api/event";
   import { open as openDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import Breadcrumbs from "$lib/Breadcrumbs.svelte";
-  import FileList from "$lib/FileList.svelte";
-  import ContextMenu from "$lib/ContextMenu.svelte";
-  import ConnectServerDialog from "$lib/ConnectServerDialog.svelte";
-  import Dialogs from "$lib/Dialogs.svelte";
-  import PreviewPane from "$lib/PreviewPane.svelte";
-  import StatusBar from "$lib/StatusBar.svelte";
+  import Breadcrumbs from "#lib/Breadcrumbs.svelte";
+  import FileList from "#lib/FileList.svelte";
+  import ContextMenu from "#lib/ContextMenu.svelte";
+  import ConnectServerDialog from "#lib/ConnectServerDialog.svelte";
+  import Dialogs from "#lib/Dialogs.svelte";
+  import PreviewPane from "#lib/PreviewPane.svelte";
+  import StatusBar from "#lib/StatusBar.svelte";
   import {
     allowDialogDir,
     bootstrap,
@@ -35,14 +35,14 @@
     setSettings,
     trashPaths,
     videoPoster,
-  } from "$lib/api";
-  import { parentDir } from "$lib/format";
+  } from "#lib/api.ts";
+  import { parentDir } from "#lib/format.ts";
   import {
     detectLocale,
     locale,
     t,
     type Locale,
-  } from "$lib/i18n";
+  } from "#lib/i18n.ts";
   import {
     ICON_SIZES,
     filterEntries,
@@ -51,7 +51,7 @@
     nearestIconSize,
     sortEntries,
     type SortKey,
-  } from "$lib/list";
+  } from "#lib/list.ts";
   import type {
     Entry,
     DiscoveredService,
@@ -66,7 +66,7 @@
     PreviewState,
     Settings,
     Dialog,
-  } from "$lib/types";
+  } from "#lib/types.ts";
 
   let dir = $state("");
   let entries = $state<Entry[]>([]);
@@ -145,6 +145,8 @@
   let networkRequestId = 0;
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
+  /// Шаг PgUp/PgDn по списку файлов, когда превью закрыто.
+  const PAGE_STEP = 10;
 
   function readBinaryChoice(): "open" | "hex" | null {
     try {
@@ -1298,9 +1300,19 @@
   }
 
   function scrollPreview(direction: 1 | -1) {
-    const el = previewBody;
+    const el =
+      previewBody ??
+      document.querySelector<HTMLElement>(".preview .body");
     if (!el) return;
     el.scrollBy({ top: direction * el.clientHeight * 0.9 });
+  }
+
+  /** Фокус в текстовом поле: там PgUp/PgDn должны двигать каретку. */
+  function isTextEntry(target: EventTarget | null): boolean {
+    return (
+      target instanceof HTMLElement &&
+      target.closest("input, textarea, select, [contenteditable]") !== null
+    );
   }
 
   function isInteractive(target: EventTarget | null): boolean {
@@ -1329,6 +1341,21 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
+    // PgUp/PgDn прокручивают превью даже если фокус попал на кнопку
+    // внутри панели (video controls, «Распаковать» и т.п.).
+    if (
+      (event.code === "PageUp" || event.code === "PageDown") &&
+      previewOpen &&
+      !dialog &&
+      !menu &&
+      !connectDialogOpen &&
+      !isTextEntry(event.target)
+    ) {
+      event.preventDefault();
+      scrollPreview(event.code === "PageDown" ? 1 : -1);
+      return;
+    }
+
     if (isInteractive(event.target)) return;
     if (dialog || menu) {
       if (event.code === "Escape") {
@@ -1468,16 +1495,14 @@
         else select(filtered.length - 1);
         break;
       case "PageDown":
-        if (previewOpen) {
-          event.preventDefault();
-          scrollPreview(1);
-        }
+        event.preventDefault();
+        if (previewOpen) scrollPreview(1);
+        else select(Math.min(filtered.length - 1, selected + PAGE_STEP));
         break;
       case "PageUp":
-        if (previewOpen) {
-          event.preventDefault();
-          scrollPreview(-1);
-        }
+        event.preventDefault();
+        if (previewOpen) scrollPreview(-1);
+        else select(Math.max(0, selected - PAGE_STEP));
         break;
       case "Backspace":
         event.preventDefault();

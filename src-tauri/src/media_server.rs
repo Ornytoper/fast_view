@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use fastview_core::classify::mime_for_path;
@@ -35,8 +35,49 @@ pub struct MediaServer {
 
 #[derive(Default)]
 struct TokenStore {
-    map: HashMap<String, PathBuf>,
+    map: HashMap<String, (PathBuf, Instant)>,
     order: VecDeque<String>,
+}
+
+/// Токены живут ограниченное время: протухший токен больше не даёт доступ
+/// к файлу, даже если URL остался в интерфейсе или в логах.
+const TOKEN_TTL: Duration = Duration::from_secs(60 * 60);
+
+impl TokenStore {
+    fn insert(&mut self, token: String, path: PathBuf) {
+        self.map.insert(token.clone(), (path, Instant::now()));
+        self.order.push_back(token.clone());
+        while self.order.len() > MAX_TOKENS {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.purge_expired();
+    }
+
+    fn take(&mut self, token: &str) -> Option<PathBuf> {
+        let (path, created) = self.map.get(token)?;
+        if created.elapsed() > TOKEN_TTL {
+            self.map.remove(token);
+            return None;
+        }
+        Some(path.clone())
+    }
+
+    fn purge_expired(&mut self) {
+        let expired: Vec<String> = self
+            .map
+            .iter()
+            .filter(|(_, (_, created))| created.elapsed() > TOKEN_TTL)
+            .map(|(token, _)| token.clone())
+            .collect();
+        for token in expired {
+            self.map.remove(&token);
+            if let Some(position) = self.order.iter().position(|existing| existing == &token) {
+                self.order.remove(position);
+            }
+        }
+    }
 }
 
 /// Очередь соединений для фиксированного пула потоков.
@@ -108,18 +149,12 @@ impl MediaServer {
         })
     }
 
-    /// Выдаёт одноразовый (по жизни сессии) URL для файла.
+    /// Выдаёт ограниченный по времени URL для файла.
     pub fn url_for(&self, path: &Path) -> String {
         let token = new_token(path);
 
         if let Ok(mut store) = self.tokens.lock() {
-            store.map.insert(token.clone(), path.to_path_buf());
-            store.order.push_back(token.clone());
-            while store.order.len() > MAX_TOKENS {
-                if let Some(old) = store.order.pop_front() {
-                    store.map.remove(&old);
-                }
-            }
+            store.insert(token.clone(), path.to_path_buf());
         }
 
         format!("http://127.0.0.1:{}/media/{token}", self.port)
@@ -179,7 +214,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     let target = target.split('?').next().unwrap_or("");
     let path = target
         .strip_prefix("/media/")
-        .and_then(|token| tokens.lock().ok()?.map.get(token).cloned());
+        .and_then(|token| tokens.lock().ok()?.take(token));
 
     let Some(path) = path else {
         return respond(&mut stream, 404, "Not Found", b"not found");
@@ -198,7 +233,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     if method == "HEAD" {
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
             meta.len()
         )?;
         return Ok(());
@@ -213,7 +248,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
             let length = end - start + 1;
             write!(
                 stream,
-                "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: {mime}\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {length}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
                 meta.len()
             )?;
             let mut file = File::open(&path)?;
@@ -223,7 +258,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
         None => {
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
                 meta.len()
             )?;
             let mut file = File::open(&path)?;
@@ -265,7 +300,7 @@ fn copy_exact(file: &mut File, stream: &mut TcpStream, length: u64) -> std::io::
 fn respond(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) -> std::io::Result<()> {
     write!(
         stream,
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     )?;
     stream.write_all(body)?;

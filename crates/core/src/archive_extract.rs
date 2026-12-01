@@ -314,9 +314,9 @@ fn extract_7z(
 ) -> Result<usize, String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
 
-    let pwd = sevenz_rust::Password::from(password.unwrap_or(""));
+    let pwd = sevenz_rust2::Password::from(password.unwrap_or(""));
     let mut reader =
-        sevenz_rust::SevenZReader::open(path, pwd).map_err(|error| sevenz_error(&error))?;
+        sevenz_rust2::ArchiveReader::open(path, pwd).map_err(|error| sevenz_error(&error))?;
 
     let meta = reader.archive();
     let total_files = meta
@@ -371,21 +371,21 @@ fn extract_7z(
     Ok(written)
 }
 
-fn sevenz_error(error: &sevenz_rust::Error) -> String {
+fn sevenz_error(error: &sevenz_rust2::Error) -> String {
     let text = error.to_string();
     if text.contains(LIMIT_EXCEEDED) {
         return LIMIT_EXCEEDED.into();
     }
     match error {
-        sevenz_rust::Error::PasswordRequired => PASSWORD_REQUIRED.into(),
-        sevenz_rust::Error::MaybeBadPassword(_) => PASSWORD_WRONG.into(),
+        sevenz_rust2::Error::PasswordRequired => PASSWORD_REQUIRED.into(),
+        sevenz_rust2::Error::MaybeBadPassword(_) => PASSWORD_WRONG.into(),
         _other => text,
     }
 }
 
 /// Список файлов 7z без распаковки — из заголовка архива.
 pub fn list_7z(path: &Path) -> Result<ArchiveData, String> {
-    let archive = sevenz_rust::Archive::open(path).map_err(|e| e.to_string())?;
+    let archive = sevenz_rust2::Archive::open(path).map_err(|e| e.to_string())?;
     let total = archive.files.len();
 
     let entries = archive

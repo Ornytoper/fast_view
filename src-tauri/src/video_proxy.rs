@@ -10,7 +10,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use crate::network::process;
 use crate::office::file_key;
+
+/// Лимит на быстрые внешние вызовы (`ffprobe`, `ffmpeg -version`):
+/// зависший процесс не должен блокировать поток превью.
+const QUICK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Версия схемы видео-прокси: старые файлы с другими параметрами
@@ -37,24 +42,24 @@ pub struct ProxyMedia {
 
 /// Длительность медиафайла через ffprobe (если он установлен).
 pub fn media_duration(path: &Path) -> Option<f64> {
-    let output = Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
+    let mut command = Command::new("ffprobe");
+    command.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "csv=p=0",
+    ]);
+    command.arg(path);
+    command.stdin(Stdio::null());
+    let run = process::run(&mut command, QUICK_PROBE_TIMEOUT).ok()?;
+    if run.timed_out || !run.output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let text = String::from_utf8_lossy(&run.output.stdout)
+        .trim()
+        .to_string();
     text.parse::<f64>().ok().filter(|duration| *duration > 0.0)
 }
 /// Крупные файлы не перекодируем: превью не должно ждать минуты.
@@ -227,12 +232,13 @@ pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<Path
 pub fn ffmpeg_available() -> bool {
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+        let mut command = Command::new("ffmpeg");
+        command.arg("-version");
+        command.stdout(Stdio::null());
+        command.stderr(Stdio::null());
+        process::run(&mut command, QUICK_PROBE_TIMEOUT)
+            .ok()
+            .is_some_and(|run| !run.timed_out && run.output.status.success())
     })
 }
 

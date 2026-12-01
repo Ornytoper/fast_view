@@ -12,6 +12,8 @@ use std::path::Path;
 use aes::Aes256;
 use aes::cipher::generic_array::GenericArray;
 use aes::cipher::{BlockDecrypt, KeyInit};
+use md5::Digest;
+use md5::Md5;
 
 use crate::archive_extract::{
     ExtractProgress, LIMIT_EXCEEDED, PASSWORD_REQUIRED, PASSWORD_WRONG, Reporter, copy_reported,
@@ -37,6 +39,7 @@ struct PckFile {
     name: String,
     offset: u64,
     size: u64,
+    md5: [u8; 16],
     removal: bool,
     encrypted: bool,
 }
@@ -109,6 +112,9 @@ fn extract_archive(
     }
 
     let total_files = archive.files.iter().filter(|file| !file.removal).count();
+    if total_files > MAX_ENTRIES as usize {
+        return Err("PCK: слишком много файлов".into());
+    }
     let mut reporter = Reporter::new(total_bytes, total_files, limit, progress);
     let mut source = File::open(path).map_err(|e| e.to_string())?;
     let mut written = 0usize;
@@ -120,6 +126,9 @@ fn extract_archive(
         let Ok(relative) = safe_relative(&file.name) else {
             continue;
         };
+        if file.size > limit {
+            return Err(LIMIT_EXCEEDED.into());
+        }
         let target = dest.join(relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -172,6 +181,7 @@ fn copy_hcpk_file(
         align16(file.size).ok_or_else(|| "HCPK: слишком большой файл".to_string())?;
     let mut plain_left = file.size;
     let mut buffer = vec![0u8; 256 * 1024];
+    let mut hasher = Md5::new();
 
     while plain_left > 0 && cipher_left > 0 {
         let read = (buffer.len() as u64).min(cipher_left) as usize;
@@ -184,6 +194,7 @@ fn copy_hcpk_file(
         }
         decryptor.decrypt(&mut buffer[..read]);
         let take = (read as u64).min(plain_left) as usize;
+        hasher.update(&buffer[..take]);
         output
             .write_all(&buffer[..take])
             .map_err(|e| e.to_string())?;
@@ -198,6 +209,15 @@ fn copy_hcpk_file(
 
     if plain_left > 0 {
         return Err("HCPK: файл обрывается".into());
+    }
+
+    // Контрольная сумма из каталога: проверяем, если она не нулевая.
+    let digest: [u8; 16] = hasher.finalize().into();
+    if file.md5 != [0u8; 16] && digest != file.md5 {
+        return Err(format!(
+            "HCPK: контрольная сумма не совпала ({})",
+            file.name
+        ));
     }
     Ok(())
 }
@@ -293,9 +313,14 @@ fn parse_hcpk_directory(dir: &[u8], dir_offset: u64) -> Result<Vec<PckFile>, Str
         if pos + 16 + 4 > dir.len() {
             return Err("HCPK: каталог обрывается".into());
         }
+        let md5: [u8; 16] = dir[pos..pos + 16].try_into().unwrap();
         pos += 16; // MD5
         let flags = u32_at(dir, pos)?;
         pos += 4;
+
+        if offset < HCPK_HEADER_LEN {
+            return Err("HCPK: файл перекрывает заголовок".into());
+        }
 
         let blob_len = align16(size)
             .and_then(|aligned| 16u64.checked_add(aligned))
@@ -311,9 +336,30 @@ fn parse_hcpk_directory(dir: &[u8], dir_offset: u64) -> Result<Vec<PckFile>, Str
             name,
             offset,
             size,
+            md5,
             removal: flags & 0x2 != 0,
+            // Бит 0 «encrypted» игнорируем: HCPK шифрует все члены
+            // независимо от флага (проверено на реальном пакете).
             encrypted: true,
         });
+    }
+
+    // Записи не должны перекрывать друг друга.
+    let mut ranges: Vec<(u64, u64)> = files
+        .iter()
+        .filter(|file| !file.removal)
+        .map(|file| {
+            (
+                file.offset,
+                file.size + 16 + align16(file.size).unwrap_or(0),
+            )
+        })
+        .collect();
+    ranges.sort_unstable();
+    for pair in ranges.windows(2) {
+        if pair[1].0 < pair[0].1 {
+            return Err("HCPK: записи каталога перекрываются".into());
+        }
     }
 
     Ok(files)
@@ -384,6 +430,7 @@ fn open_godot(file: &mut File, len: u64) -> Result<PckArchive, String> {
             name,
             offset,
             size,
+            md5: [0u8; 16],
             removal: entry_flags & 0x2 != 0,
             encrypted: entry_flags & 0x1 != 0,
         });
@@ -518,7 +565,7 @@ mod tests {
         data
     }
 
-    fn build_hcpk(path: &Path) {
+    fn build_hcpk(path: &Path, corrupt_md5: bool) {
         let entries = [
             ("projects/hello.txt", b"hello hcpk".as_slice()),
             ("../evil.txt", b"must not escape".as_slice()),
@@ -540,12 +587,21 @@ mod tests {
         for (index, (name, content)) in entries.iter().enumerate() {
             let path = name.as_bytes();
             let padding = (4 - path.len() % 4) % 4;
+            let mut md5 = [0u8; 16];
+            if index == 0 {
+                let mut hasher = Md5::new();
+                hasher.update(content);
+                md5 = hasher.finalize().into();
+                if corrupt_md5 {
+                    md5[0] ^= 0xff;
+                }
+            }
             put32(&mut dir, (path.len() + padding) as u32);
             dir.extend(path);
             dir.extend(std::iter::repeat_n(0u8, padding));
             put64(&mut dir, offsets[index]);
             put64(&mut dir, content.len() as u64);
-            dir.extend([0u8; 16]); // MD5 не проверяем
+            dir.extend(md5);
             put32(&mut dir, 0); // флаги
         }
 
@@ -598,7 +654,7 @@ mod tests {
     fn lists_and_extracts_hcpk() {
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
-        build_hcpk(&pack);
+        build_hcpk(&pack, false);
 
         let listing = list(&pack).unwrap();
         assert!(listing.format.starts_with("HCPK 4.4.7"));
@@ -615,10 +671,28 @@ mod tests {
     }
 
     #[test]
+    fn hcpk_corrupt_md5_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = tmp.path().join("game.pck");
+        build_hcpk(&pack, true);
+
+        // Через общий `extract`: он удаляет частичные файлы при ошибке.
+        let error = crate::archive_extract::extract(&pack, &tmp.path().join("out")).unwrap_err();
+        assert!(
+            error.contains("контрольная сумма"),
+            "ожидалась ошибка MD5: {error}"
+        );
+        assert!(
+            !tmp.path().join("out").exists(),
+            "ошибка распаковки удаляет частичные файлы"
+        );
+    }
+
+    #[test]
     fn hcpk_wrong_key_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
-        build_hcpk(&pack);
+        build_hcpk(&pack, false);
 
         let error = extract_with_password(
             &pack,

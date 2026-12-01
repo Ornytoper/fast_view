@@ -9,3 +9,4 @@ pub mod preview;
 pub mod preview_cache;
 pub mod render;
 pub mod rpa;
+pub mod rpgmvp;

@@ -79,6 +79,19 @@ impl AppState {
             .any(|root| path.starts_with(root))
     }
 
+    /// Ближайший разрешённый предок пути (включая сам путь, если он корень).
+    /// Используется, чтобы ограничить поиск вспомогательных файлов
+    /// (например, `System.json`) поддеревом разрешённых корней.
+    pub fn deepest_allowed_ancestor(&self, path: &Path) -> Option<PathBuf> {
+        self.roots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .max_by_key(|root| root.components().count())
+            .cloned()
+    }
+
     /// Опасные операции (удаление, переименование, вставка) разрешены
     /// только внутри текущей папки — так compromised webview не может
     /// трогать файлы в ранее посещённых местах.

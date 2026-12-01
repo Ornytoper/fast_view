@@ -1,15 +1,26 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 /// Учётные данные для подключения к сетевому ресурсу.
-/// Пароль хранится только в памяти на время одной сессии.
+/// Пароль хранится только в памяти на время одной сессии и затирается
+/// при удалении структуры.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkCredentials {
     pub username: Option<String>,
     pub domain: Option<String>,
     pub password: Option<String>,
+}
+
+impl Drop for NetworkCredentials {
+    fn drop(&mut self) {
+        if let Some(password) = self.password.as_mut() {
+            password.zeroize();
+        }
+        self.password = None;
+    }
 }
 
 /// Опции монтирования.
