@@ -47,6 +47,7 @@
     ICON_SIZES,
     filterEntries,
     isExtractable,
+    isUnity,
     isImage,
     isVideo,
     nearestIconSize,
@@ -141,6 +142,8 @@
   let dialogError = $state<string | null>(null);
   let dialogBusy = $state(false);
   let extractProgress = $state<ExtractProgress | null>(null);
+  /// Режим текущего диалога распаковки: архивы и ресурсы Unity3D.
+  let extractUnity = $state(false);
 
   let connectDialogOpen = $state(false);
   let connectPrefill = $state("");
@@ -703,6 +706,7 @@
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
     else if (isExtractable(entry)) openExtractDialog(entry);
+    else if (isUnity(entry)) openExtractDialog(entry, true);
     else void requestOpenExternal(entry.path, entry.name);
   }
 
@@ -1037,7 +1041,24 @@
     }
   }
 
-  function openExtractDialog(entry: Entry) {
+  /// Папка для результата: рядом с исходником, с суффиксом `-assets`.
+  /// Для `data.unity3d` внутри `*_Data` берём имя сборки, а не «data».
+  function unityStem(entry: Entry): string {
+    if (entry.isDir) return `${entry.name}-assets`;
+    const stem = entry.name.replace(/\.[^.]+$/, "");
+    if (/^data$/i.test(stem)) {
+      const parent = parentDir(entry.path);
+      const base = parent.slice(
+        Math.max(parent.lastIndexOf("/"), parent.lastIndexOf("\\")) + 1,
+      );
+      if (/_data$/i.test(base)) {
+        return `${base.replace(/_data$/i, "")}-assets`;
+      }
+    }
+    return `${stem}-assets`;
+  }
+
+  function openExtractDialog(entry: Entry, unity = false) {
     menu = null;
     dialogError = null;
     dialogBusy = false;
@@ -1045,13 +1066,17 @@
     dialogPassword = "";
     passwordRequired = false;
     passwordError = null;
-    const stem = entry.name.replace(/\.[^.]+$/, "");
+    extractUnity = unity;
+    const stem = unity ? unityStem(entry) : entry.name.replace(/\.[^.]+$/, "");
     // Прошлый путь подставляем, только если он разрешён в этой сессии
     // (восстановлен из зашифрованного блоба или внутри текущей папки):
-    // иначе «Распаковать» сразу даёт ошибку вместо работы.
-    const remembered = extractPathAllowed(lastExtractDir) ? lastExtractDir : "";
+    // иначе «Распаковать» сразу даёт ошибку вместо работы. Для Unity не
+    // подставляем: там рядом с игрой создаётся своя папка с ассетами, и
+    // свалка из разных сборок в одном каталоге никому не нужна.
+    const remembered =
+      !unity && extractPathAllowed(lastExtractDir) ? lastExtractDir : "";
     dialogValue = remembered || `${parentDir(entry.path)}/${stem}`;
-    dialog = { kind: "extract", entry, result: null };
+    dialog = { kind: "extract", entry, result: null, unity };
   }
 
   function openExtractFolderDialog() {
@@ -1073,7 +1098,7 @@
     dialogError = null;
     try {
       const created = await createDir(dialog.parent, name);
-      dialog = { kind: "extract", entry: dialog.entry, result: null };
+      dialog = { kind: "extract", entry: dialog.entry, result: null, unity: extractUnity };
       dialogValue = created;
     } catch (error) {
       dialogError = String(error);
@@ -1126,9 +1151,12 @@
         target || undefined,
         password || undefined,
       );
-      lastExtractDir = result.dest;
-      persistSettings();
-      dialog = { kind: "extract", entry, result };
+      // Цель Unity-распаковки не запоминаем как «последнюю папку архива».
+      if (!extractUnity) {
+        lastExtractDir = result.dest;
+        persistSettings();
+      }
+      dialog = { kind: "extract", entry, result, unity: extractUnity };
       passwordRequired = false;
       dialogPassword = "";
       passwordError = null;
@@ -1893,6 +1921,7 @@
       onopen={handleOpen}
       onhex={handleHex}
       onextract={openExtractDialog}
+      onunpackunity={(entry) => openExtractDialog(entry, true)}
       ondeletekey={() => openDeleteDialog(selectedEntries)}
       autoplayVideo={hoverAutoplay}
       poster={poster}
@@ -1917,6 +1946,7 @@
     onclose={() => (menu = null)}
     onopen={activate}
     onextract={openExtractDialog}
+    onunpackunity={(entry) => openExtractDialog(entry, true)}
     onopenExternal={(entry) => void openExternal(entry.path)}
     onrename={openRenameDialog}
     oncopy={() => copySelection(false)}

@@ -1,15 +1,21 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "src-tauri"]
+# Вендоренный unity-rs-core живёт отдельным воркспейсом: см. vendor/README.md.
+exclude = ["vendor/unity-rs-core"]
+
+# Читатель Unity-ассетов пропатчен на поддержку SerializedFile v23 (Unity 6.x).
+[patch.crates-io]
+unity-rs-core = { path = "vendor/unity-rs-core" }
 
 [workspace.package]
 version = "1.22.0"
 edition = "2024"
 license = "GPL-2.0-only"
 # Минимальная поддерживаемая версия Rust: edition 2024 и resolver 3 требуют
-# компилятор не старше 1.85, а `is_multiple_of` — 1.87. Фиксируем реальную
-# нижнюю границу для воспроизводимости.
-rust-version = "1.87"
+# компилятор не старше 1.85, а `is_multiple_of` — 1.87. Вендоренный
+# unity-rs-core требует 1.88, поэтому нижняя граница поднята.
+rust-version = "1.88"
 
 [profile.release]
 codegen-units = 1

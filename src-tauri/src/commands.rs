@@ -620,7 +620,8 @@ pub struct ExtractResult {
     pub files: usize,
 }
 
-/// Распаковка Ren'Py RPA рядом с архивом: <name>/ или <name> (1)/.
+/// Распаковка архива или ресурсов Unity рядом с исходником:
+/// <name>/ или <name> (1)/.
 #[tauri::command]
 pub async fn extract_archive(
     app: AppHandle,
@@ -634,18 +635,30 @@ pub async fn extract_archive(
         return Err("path outside opened folder".into());
     }
 
+    let unity = fastview_core::unity::handles(&canonical);
     let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
-    if !matches!(ext.as_str(), "rpa" | "zip" | "7z" | "rar" | "pck") {
-        return Err("распаковка поддерживается для .rpa, .zip, .7z, .rar и .pck".into());
+    if !unity && !matches!(ext.as_str(), "rpa" | "zip" | "7z" | "rar" | "pck") {
+        return Err(
+            "распаковка поддерживается для .rpa, .zip, .7z, .rar, .pck и ресурсов Unity3D".into(),
+        );
     }
 
     let parent = canonical
         .parent()
         .ok_or_else(|| "у архива нет родительской папки".to_string())?;
-    let stem = canonical
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "archive".into());
+    let stem = if unity {
+        fastview_core::unity::output_dir_name(&canonical)
+    } else if canonical.is_dir() {
+        canonical
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "archive".into())
+    } else {
+        canonical
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "archive".into())
+    };
 
     let dest = match dest.filter(|value| !value.trim().is_empty()) {
         Some(chosen) => {
@@ -677,7 +690,7 @@ pub async fn extract_archive(
             std::fs::create_dir_all(&absolute).map_err(|e| e.to_string())?;
             absolute.canonicalize().map_err(|e| e.to_string())?
         }
-        None => unique_dir(parent, &stem),
+        None => fastview_core::paths::unique_dir(parent, &stem),
     };
 
     // Для пути по умолчанию (рядом с архивом) проверка остаётся здесь:
@@ -706,16 +719,6 @@ pub async fn extract_archive(
         dest: dest.to_string_lossy().into_owned(),
         files,
     })
-}
-
-fn unique_dir(parent: &Path, stem: &str) -> PathBuf {
-    let mut candidate = parent.join(stem);
-    let mut index = 1;
-    while candidate.exists() {
-        candidate = parent.join(format!("{stem} ({index})"));
-        index += 1;
-    }
-    candidate
 }
 
 /// Кадр-подложка для видео: панель показывает его, пока идёт транскод
@@ -1163,7 +1166,7 @@ mod tests {
 
     use super::{
         canonical_future_path, choose_initial_dir, cli, copy_recursive, is_prefetchable,
-        sanitize_name, unique_dir, unique_target,
+        sanitize_name, unique_target,
     };
 
     /// Селектор дисков: буквы валидные, метки не пустые.
@@ -1306,19 +1309,5 @@ mod tests {
 
         assert!(canonical.ends_with(Path::new("a").join("b").join("c")));
         assert!(!target.exists(), "проверка не должна создавать каталог");
-    }
-
-    #[test]
-    fn extract_dir_avoids_collisions() {
-        let tmp = tempfile::tempdir().unwrap();
-        let parent = tmp.path();
-
-        assert_eq!(unique_dir(parent, "game"), parent.join("game"));
-
-        std::fs::create_dir(parent.join("game")).unwrap();
-        assert_eq!(unique_dir(parent, "game"), parent.join("game (1)"));
-
-        std::fs::create_dir(parent.join("game (1)")).unwrap();
-        assert_eq!(unique_dir(parent, "game"), parent.join("game (2)"));
     }
 }

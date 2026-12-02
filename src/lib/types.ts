@@ -216,7 +216,13 @@ export type ExtractProgress = {
 
 /** Состояние модального диалога. */
 export type Dialog =
-  | { kind: "extract"; entry: Entry; result: ExtractResult | null }
+  | {
+      kind: "extract";
+      entry: Entry;
+      result: ExtractResult | null;
+      /// Ресурсы Unity3D распаковываются иначе (ассеты, а не файлы архива).
+      unity?: boolean;
+    }
   | { kind: "extractFolder"; entry: Entry; parent: string }
   | { kind: "rename"; entry: Entry }
   | { kind: "newFolder" }

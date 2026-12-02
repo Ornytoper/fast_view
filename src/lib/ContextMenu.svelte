@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "#lib/i18n.ts";
-  import { isExtractable } from "#lib/list.ts";
+  import { isExtractable, isUnity } from "#lib/list.ts";
   import type { Entry } from "#lib/types.ts";
 
   let {
@@ -11,6 +11,7 @@
     onclose,
     onopen,
     onextract,
+    onunpackunity,
     onopenExternal,
     onrename,
     oncopy,
@@ -28,6 +29,7 @@
     onclose: () => void;
     onopen: (entry: Entry) => void;
     onextract: (entry: Entry) => void;
+    onunpackunity: (entry: Entry) => void;
     onopenExternal: (entry: Entry) => void;
     onrename: (entry: Entry) => void;
     oncopy: () => void;
@@ -79,6 +81,13 @@
       type="button"
       role="menuitem"
       onclick={() => run(onextract)}>{$t("extract")}</button
+    >
+  {/if}
+  {#if entry && isUnity(entry) && selectionCount <= 1}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={() => run(onunpackunity)}>{$t("unpackUnity")}</button
     >
   {/if}
   {#if entry && !entry.isDir && selectionCount <= 1}

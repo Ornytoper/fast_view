@@ -94,7 +94,7 @@
     }}
   >
     {#if dialog.kind === "extract"}
-      <h3>{$t("extractTitle")}</h3>
+      <h3>{dialog.unity ? $t("unpackUnityTitle") : $t("extractTitle")}</h3>
       {#if dialog.result}
         <p>{$t("extracted", { files: dialog.result.files })}</p>
         <p class="meta extract-path">{dialog.result.dest}</p>
@@ -106,6 +106,9 @@
         </div>
       {:else}
         <p class="meta">{dialog.entry.name}</p>
+        {#if dialog.unity}
+          <p class="meta">{$t("unpackUnityHint")}</p>
+        {/if}
         {#if busy}
           <div class="progress">
             <div

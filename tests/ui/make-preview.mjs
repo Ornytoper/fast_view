@@ -40,7 +40,7 @@ const dir = (name, hasSubdirs = false) => ({ name, path: `${root}/${name}`, isDi
 const file = (name, size, ext) => ({ name, path: `${root}/formats/${name}`, isDir: false, size, modifiedMs: 1732000000000 + size, ext, hasSubdirs: false });
 
 const entries = {
-  [root]: [dir("edge", true), dir("formats"), dir("images"), dir("text"),
+  [root]: [dir("edge", true), dir("formats"), dir("images"), dir("text"), dir("unity"),
     { name: "data.json", path: `${root}/data.json`, isDir: false, size: 52, modifiedMs: 1732000000000, ext: "json", hasSubdirs: false }],
   [`${root}/formats`]: [
     file("archive.7z", 480000, "7z"), file("clip.mp4", 1048576, "mp4"), file("clip2.mp4", 2048576, "mp4"),
@@ -55,6 +55,15 @@ const entries = {
     { name: "run.sh", path: `${root}/images/run.sh`, isDir: false, size: 120, modifiedMs: 1732000000000, ext: "sh", hasSubdirs: false },
   ],
   [`${root}/edge`]: [], [`${root}/text`]: [],
+  [`${root}/unity`]: [
+    {
+      name: "Corruption Quest_Data", path: `${root}/unity/Corruption Quest_Data`, isDir: true,
+      size: 0, modifiedMs: 1732000000000, ext: null, hasSubdirs: true,
+    },
+    { name: "data.unity3d", path: `${root}/unity/data.unity3d`, isDir: false, size: 690000000, modifiedMs: 1732000000000, ext: "unity3d", hasSubdirs: false },
+    { name: "bundle.unity3d", path: `${root}/unity/bundle.unity3d`, isDir: false, size: 12000000, modifiedMs: 1732000000000, ext: "unity3d", hasSubdirs: false },
+  ],
+  [`${root}/unity/Corruption Quest_Data`]: [],
 };
 
 // Каталоги-предки корня fixtures: чтобы «Назад» мог подниматься по цепочке.
@@ -94,6 +103,15 @@ const previews = {
   [`${root}/formats/game.rpa`]: { kind: "archive", format: "RPA-3.0", entries: [{ name: "a.rpy", size: 1, isDir: false }], truncated: false, total: 1, mime: "application/octet-stream", size: 6101312 },
   [`${root}/formats/game2.rpa`]: { kind: "archive", format: "RPA-3.0", entries: [{ name: "b.rpy", size: 1, isDir: false }], truncated: false, total: 1, mime: "application/octet-stream", size: 4200000 },
   [`${root}/formats/sample.zip`]: { kind: "archive", format: "zip", entries: [{ name: "x", size: 1, isDir: false }], truncated: false, total: 1, mime: "application/zip", size: 400 },
+  [`${root}/unity/data.unity3d`]: {
+    kind: "archive", format: "Unity3D · UnityFS · Unity 6000.6.2f1", mime: "application/x-unity3d", size: 690000000,
+    entries: [
+      { name: "globalgamemanagers", size: 214548, isDir: false },
+      { name: "resources.assets", size: 90377212, isDir: false },
+      { name: "resources.assets.resS", size: 2029838256, isDir: false },
+    ],
+    truncated: true, total: 9,
+  },
   [`${root}/formats/page.html`]: { kind: "html", url: "/mock.html", mime: "text/html", size: 120 },
   [`${root}/formats/font.ttf`]: { kind: "font", url: "/mock-video.webm", mime: "font/ttf", size: 757000 },
   [`${root}/formats/doc.docx`]: { kind: "pdf", url: "/mock.pdf", mime: "application/pdf", size: 5630 },

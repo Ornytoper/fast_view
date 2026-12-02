@@ -23,6 +23,8 @@ flate2 = "1"
 serde-pickle = "1"
 sevenz-rust2 = "0.27"
 rar-reader = "0.1"
+# Читатель Unity-ассетов (вендоренная копия с поддержкой SerializedFile v23).
+unity-rs-core = "0.6.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

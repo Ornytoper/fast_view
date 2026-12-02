@@ -166,11 +166,19 @@ pub fn detect_mime(path: &Path, head: &[u8]) -> String {
     if extension(path).as_deref() == Some("rpgmvp") {
         return "image/png".into();
     }
+    // Бандлы Unity начинаются с `UnityFS`, но `infer` их не знает и охотно
+    // принимает за что-то другое — проверяем до эвристик.
+    if crate::unity::signature(head).is_some() {
+        return UNITY_MIME.into();
+    }
     if let Some(kind) = infer::get(head) {
         return kind.mime_type().to_string();
     }
     mime_for_path(path)
 }
+
+/// MIME-метка ресурсов Unity: расширения у них разные, а содержимое — одно.
+pub const UNITY_MIME: &str = "application/x-unity3d";
 
 pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
     let mime = detect_mime(path, head);
@@ -180,6 +188,10 @@ pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
 
     let kind = if is_dir {
         FileKind::Directory
+    } else if crate::unity::handles(path) {
+        // Ресурсы Unity (.unity3d, .assets, data.unity3d) показываем списком
+        // содержимого, как и прочие контейнеры.
+        FileKind::Archive
     } else if TABLE_EXTS.contains(&ext.as_str()) {
         FileKind::Table
     } else if OFFICE_EXTS.contains(&ext.as_str()) {
@@ -272,6 +284,22 @@ mod tests {
             let c = classify(Path::new(name), b"HCPK\x01\x00\x00\x00", false);
             assert_eq!(c.kind, FileKind::Archive);
         }
+    }
+
+    #[test]
+    fn unity_bundle_is_archive() {
+        let head = b"UnityFS\0\0\0\0\x08";
+        let c = classify(Path::new("data.unity3d"), head, false);
+        assert_eq!(c.kind, FileKind::Archive);
+        assert_eq!(c.mime, UNITY_MIME);
+        assert!(c.binary);
+    }
+
+    #[test]
+    fn unity_assets_extension_is_archive() {
+        // Голый serialized-файл без подписи опознаётся по расширению.
+        let c = classify(Path::new("resources.assets"), b"\x00\x01\x00\x00", false);
+        assert_eq!(c.kind, FileKind::Archive);
     }
 
     #[test]

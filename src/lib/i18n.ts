@@ -19,6 +19,10 @@ const ru: Dictionary = {
   iconSmaller: "Уменьшить миниатюры (Ctrl+-)",
   iconLarger: "Увеличить миниатюры (Ctrl+=)",
   extract: "Распаковать",
+  unpackUnity: "Распаковать ресурсы Unity3D",
+  unpackUnityTitle: "Распаковка ресурсов Unity3D",
+  unpackUnityHint:
+    "PNG-текстуры и спрайты, звук, текст, шрифты и меши. Служебные объекты не выгружаются.",
   extracting: "Распаковка…",
   filesProgress: "Файлов: {done} из {total}",
   extracted: "Извлечено файлов: {files}",
@@ -122,6 +126,10 @@ const en: Dictionary = {
   iconSmaller: "Smaller thumbnails (Ctrl+-)",
   iconLarger: "Larger thumbnails (Ctrl+=)",
   extract: "Extract",
+  unpackUnity: "Unpack Unity3D assets",
+  unpackUnityTitle: "Unpacking Unity3D assets",
+  unpackUnityHint:
+    "PNG textures and sprites, audio, text, fonts and meshes. Service objects are skipped.",
   extracting: "Extracting…",
   filesProgress: "Files: {done} of {total}",
   extracted: "Extracted files: {files}",

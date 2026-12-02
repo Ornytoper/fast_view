@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node scripts/sync-pdfjs-assets.mjs && vite dev",
     "build": "node scripts/sync-pdfjs-assets.mjs && vite build",
-    "test:ui": "node tests/ui/make-preview.mjs && node tests/ui/media-test.mjs",
+    "test:ui": "node tests/ui/make-preview.mjs && node tests/ui/media-test.mjs && node tests/ui/unity-test.mjs",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",

@@ -407,6 +407,13 @@ button {
   text-align: center;
 }
 
+/* Иконки архивов — SVG: выравниваем по центру ячейки, а не по базовой линии. */
+.icon-archive {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .name {
   overflow: hidden;
   text-overflow: ellipsis;

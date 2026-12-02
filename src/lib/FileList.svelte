@@ -1,8 +1,9 @@
 <script lang="ts">
+  import ArchiveIcon from "./ArchiveIcon.svelte";
   import FolderIcon from "./FolderIcon.svelte";
   import { formatSize } from "./format";
   import { t } from "./i18n";
-  import { thumbUrl } from "./list";
+  import { archiveKind, thumbUrl } from "./list";
   import type { Entry, SelectModifiers } from "./types";
 
   const OVERSCAN = 8;
@@ -143,14 +144,6 @@
       case "wav":
       case "ogg":
         return "♪";
-      case "zip":
-      case "tar":
-      case "gz":
-      case "7z":
-      case "rar":
-      case "rpa":
-      case "pck":
-        return "▣";
       default:
         return "·";
     }
@@ -167,6 +160,7 @@
   <div class="list-inner" style={`height: ${entries.length * rowHeight}px`}>
     {#each visible as entry, offset (entry.path)}
       {@const index = range.start + offset}
+      {@const archive = archiveKind(entry)}
       <div
         class="row"
         class:selected={marked.has(entry.path)}
@@ -219,6 +213,10 @@
               (event.currentTarget as HTMLImageElement).style.visibility = "hidden";
             }}
           />
+        {:else if archive}
+          <span class="icon icon-archive">
+            <ArchiveIcon kind={archive} size={iconSize} />
+          </span>
         {:else}
           <span class="icon" style={`font-size: ${iconFont}px`}>{icon(entry)}</span>
         {/if}

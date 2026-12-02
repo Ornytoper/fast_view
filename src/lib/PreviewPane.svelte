@@ -2,7 +2,7 @@
   import { debugLog } from "./api";
   import { formatSize } from "./format";
   import { t } from "./i18n";
-  import { isExtractable } from "./list";
+  import { isExtractable, isUnity } from "./list";
   import PdfView from "./PdfView.svelte";
   import type { Entry, PreviewState } from "./types";
 
@@ -14,6 +14,7 @@
     onopen,
     onhex,
     onextract,
+    onunpackunity,
     ondeletekey,
     autoplayVideo,
     poster = null,
@@ -25,6 +26,7 @@
     onopen: (entry: Entry, remember: boolean) => void;
     onhex: (entry: Entry, remember: boolean) => void;
     onextract: (entry: Entry) => void;
+    onunpackunity: (entry: Entry) => void;
     ondeletekey: () => void;
     autoplayVideo: boolean;
     poster?: string | null;
@@ -546,15 +548,25 @@
           ? " · " + $t("archiveTruncated")
           : ""}
       </p>
-      {#if isExtractable(view.entry)}
+      {#if isExtractable(view.entry) || isUnity(view.entry)}
         <div class="actions extract-row">
-          <button
-            type="button"
-            class="primary"
-            onclick={(event) => action(event, () => onextract(view.entry))}
-          >
-            {$t("extract")}
-          </button>
+          {#if isUnity(view.entry)}
+            <button
+              type="button"
+              class="primary"
+              onclick={(event) => action(event, () => onunpackunity(view.entry))}
+            >
+              {$t("unpackUnity")}
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="primary"
+              onclick={(event) => action(event, () => onextract(view.entry))}
+            >
+              {$t("extract")}
+            </button>
+          {/if}
         </div>
       {/if}
     {:else if view.status === "open" && view.payload.kind === "pdf"}

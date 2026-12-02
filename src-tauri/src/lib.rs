@@ -141,6 +141,12 @@ fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Команды без окна выполняются до инициализации Tauri: `--unpack-unity`
+    // распаковывает ресурсы Unity3D и завершает процесс.
+    if let Some(command) = cli::parse_command(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(cli::execute(command));
+    }
+
     // Ключи шифрования (HCPK, RPG Maker MV) загружаются до любых запросов
     // превью: из окружения и/или `keys.json` в каталоге настроек.
     keys::load();

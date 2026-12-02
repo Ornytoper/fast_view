@@ -87,6 +87,46 @@ export function isExtractable(entry: Entry): boolean {
   return !entry.isDir && !!entry.ext && EXTRACTABLE_EXTS.has(entry.ext);
 }
 
+/// Ресурсы Unity: бандлы, serialized-файлы и папки `*_Data` сборки.
+const UNITY_EXTS = new Set([
+  "unity3d",
+  "unityweb",
+  "unityraw",
+  "bundle",
+  "assets",
+]);
+
+export function isUnity(entry: Entry): boolean {
+  if (entry.isDir) return /_data$/i.test(entry.name);
+  return !!entry.ext && UNITY_EXTS.has(entry.ext);
+}
+
+/// Тип архива для иконки в списке. У каждого своя форма и цвет: на 20 px
+/// подпись не читается, а силуэт и оттенок — да.
+export type ArchiveKind = "zip" | "rar" | "7z" | "pck" | "rpa" | "unity" | "tar" | null;
+
+const ARCHIVE_ICONS: Record<string, Exclude<ArchiveKind, null>> = {
+  zip: "zip",
+  rar: "rar",
+  "7z": "7z",
+  pck: "pck",
+  rpa: "rpa",
+  tar: "tar",
+  tgz: "tar",
+  gz: "tar",
+  bz2: "tar",
+  xz: "tar",
+  zst: "tar",
+  "7z.001": "7z",
+};
+
+/// null — рисовать обычный символ (`icon()` в списке).
+export function archiveKind(entry: Entry): ArchiveKind {
+  if (entry.isDir) return null;
+  if (isUnity(entry)) return "unity";
+  return entry.ext ? (ARCHIVE_ICONS[entry.ext] ?? null) : null;
+}
+
 const THUMB_EXTS = new Set([
   "png",
   "jpg",

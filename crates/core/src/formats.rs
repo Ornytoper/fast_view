@@ -158,6 +158,10 @@ pub fn read_table(path: &Path) -> Result<TableData, String> {
 }
 
 pub fn list_archive(path: &Path) -> Result<ArchiveData, String> {
+    if crate::unity::handles(path) {
+        return crate::unity::list(path);
+    }
+
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase())

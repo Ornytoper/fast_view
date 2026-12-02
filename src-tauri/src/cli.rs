@@ -98,6 +98,99 @@ fn resolve_target(value: &str, open_preview: bool) -> Option<OpenRequest> {
     }
 }
 
+/// Команды, которые выполняются без окна.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// `--unpack-unity <папка сборки | файл бандла> [--out <папка>]`
+    UnpackUnity {
+        /// None — флаг указан без значения (показываем подсказку).
+        source: Option<PathBuf>,
+        dest: Option<PathBuf>,
+    },
+}
+
+/// Разбирает аргументы командной строки на headless-команду.
+///
+/// GUI-аргументы (`--preview <путь>`) сюда не попадают: их обрабатывает
+/// `parse_target`.
+pub fn parse_command(args: &[String]) -> Option<Command> {
+    let mut iter = args.iter().skip(1);
+    let mut source = None;
+    let mut dest = None;
+    let mut found = false;
+
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--unpack-unity" => {
+                found = true;
+                source = iter.next().map(PathBuf::from);
+            }
+            "--out" => dest = iter.next().map(PathBuf::from),
+            _ => {}
+        }
+    }
+
+    found.then_some(Command::UnpackUnity { source, dest })
+}
+
+/// Выполняет команду и возвращает код выхода процесса.
+pub fn execute(command: Command) -> i32 {
+    match command {
+        Command::UnpackUnity { source, dest } => unpack_unity(source, dest),
+    }
+}
+
+fn unpack_unity(source: Option<PathBuf>, dest: Option<PathBuf>) -> i32 {
+    const USAGE: &str =
+        "использование: fastview --unpack-unity <папка_сборки | файл_бандла> [--out <папка>]";
+
+    let Some(source) = source else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let source = match source.canonicalize() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{}: {error}", source.display());
+            return 2;
+        }
+    };
+    if !fastview_core::unity::handles(&source) {
+        eprintln!("{}: это не ресурсы Unity3D", source.display());
+        return 2;
+    }
+
+    let dest = dest.unwrap_or_else(|| {
+        let parent = source.parent().unwrap_or(Path::new("."));
+        fastview_core::paths::unique_dir(parent, &fastview_core::unity::output_dir_name(&source))
+    });
+    if let Err(error) = std::fs::create_dir_all(&dest) {
+        eprintln!("{}: {error}", dest.display());
+        return 1;
+    }
+    eprintln!("распаковка {} → {}", source.display(), dest.display());
+
+    let limit = fastview_core::archive_extract::DEFAULT_MAX_EXTRACT_BYTES;
+    let mut reported = 0usize;
+    let result = fastview_core::unity::extract(&source, &dest, limit, &mut |progress| {
+        if progress.done_files != reported && progress.done_files > 0 {
+            reported = progress.done_files;
+            eprintln!("  файлов: {reported}");
+        }
+    });
+
+    match result {
+        Ok(files) => {
+            println!("{files} файлов в {}", dest.display());
+            0
+        }
+        Err(error) => {
+            eprintln!("ошибка распаковки: {error}");
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +240,48 @@ mod tests {
     #[test]
     fn missing_value_returns_none() {
         assert_eq!(parse_target(&args(&["--preview"])), None);
+    }
+
+    #[test]
+    fn unpack_unity_command_is_parsed() {
+        let command = parse_command(&args(&["--unpack-unity", "/games/Game_Data"])).unwrap();
+        assert_eq!(
+            command,
+            Command::UnpackUnity {
+                source: Some(PathBuf::from("/games/Game_Data")),
+                dest: None,
+            }
+        );
+
+        let command = parse_command(&args(&[
+            "--unpack-unity",
+            "data.unity3d",
+            "--out",
+            "/tmp/out",
+        ]))
+        .unwrap();
+        assert_eq!(
+            command,
+            Command::UnpackUnity {
+                source: Some(PathBuf::from("data.unity3d")),
+                dest: Some(PathBuf::from("/tmp/out")),
+            }
+        );
+
+        // Флаг без значения — подсказка, а не паника.
+        assert_eq!(
+            parse_command(&args(&["--unpack-unity"])).unwrap(),
+            Command::UnpackUnity {
+                source: None,
+                dest: None,
+            }
+        );
+    }
+
+    #[test]
+    fn gui_arguments_are_not_unpack_commands() {
+        assert_eq!(parse_command(&args(&["--preview", "/tmp/a.txt"])), None);
+        assert_eq!(parse_command(&args(&["/tmp"])), None);
     }
 
     #[test]

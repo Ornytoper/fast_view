@@ -68,19 +68,23 @@ pub(crate) fn extract_limited(
     mut progress: impl FnMut(ExtractProgress),
 ) -> Result<usize, String> {
     let dest_existed = dest.exists();
-    let result = match extension(path).as_deref() {
-        Some("rpa") => {
-            let archive = crate::rpa::RpaArchive::open(path)?;
-            archive.extract_with_progress_limited(path, dest, limit, &mut progress)
+    let result = if crate::unity::handles(path) {
+        crate::unity::extract(path, dest, limit, &mut progress)
+    } else {
+        match extension(path).as_deref() {
+            Some("rpa") => {
+                let archive = crate::rpa::RpaArchive::open(path)?;
+                archive.extract_with_progress_limited(path, dest, limit, &mut progress)
+            }
+            Some("zip") => extract_zip(path, dest, password, limit, &mut progress),
+            Some("7z") => extract_7z(path, dest, password, limit, &mut progress),
+            // RAR распаковывается внешним 7-Zip: встроенного декодера нет.
+            Some("rar") => extract_rar(path, dest, password, limit, &mut progress),
+            Some("pck") => {
+                crate::pck::extract_with_password(path, dest, password, limit, &mut progress)
+            }
+            other => Err(format!("распаковка {other:?} не поддерживается")),
         }
-        Some("zip") => extract_zip(path, dest, password, limit, &mut progress),
-        Some("7z") => extract_7z(path, dest, password, limit, &mut progress),
-        // RAR распаковывается внешним 7-Zip: встроенного декодера нет.
-        Some("rar") => extract_rar(path, dest, password, limit, &mut progress),
-        Some("pck") => {
-            crate::pck::extract_with_password(path, dest, password, limit, &mut progress)
-        }
-        other => Err(format!("распаковка {other:?} не поддерживается")),
     };
     if result.is_err() && !dest_existed {
         // Частично записанные файлы не оставляем в пользовательской папке.
@@ -989,6 +993,23 @@ mod tests {
             !outside.join("x.txt").exists(),
             "запись через симлинк должна быть отклонена"
         );
+    }
+
+    /// Ресурсы Unity уходят в свой путь распаковки, а не в «формат не
+    /// поддерживается».
+    #[test]
+    fn unity_input_takes_the_unity_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("data.unity3d");
+        std::fs::write(&source, b"UnityFS\0\0\0\0\x08short").unwrap();
+        let dest = dir.path().join("out");
+
+        let error = extract(&source, &dest).unwrap_err();
+        assert!(
+            !error.contains("не поддерживается"),
+            "ожидалась ошибка Unity, получено: {error}"
+        );
+        assert!(!dest.exists(), "неудачная распаковка не оставляет папку");
     }
 
     #[test]
