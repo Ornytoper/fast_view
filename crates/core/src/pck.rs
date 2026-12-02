@@ -469,8 +469,8 @@ impl CbcDecryptor {
 
     fn decrypt(&mut self, data: &mut [u8]) {
         debug_assert!(data.len().is_multiple_of(16));
-        for chunk in data.chunks_exact_mut(16) {
-            let ciphertext: [u8; 16] = chunk.try_into().unwrap();
+        for chunk in data.as_chunks_mut::<16>().0 {
+            let ciphertext: [u8; 16] = *chunk;
             let mut block = GenericArray::clone_from_slice(&ciphertext);
             self.cipher.decrypt_block(&mut block);
             for index in 0..16 {
@@ -495,7 +495,7 @@ fn parse_hex_key(value: &str) -> Result<[u8; 32], String> {
         return Err(PASSWORD_WRONG.into());
     }
     let mut key = [0u8; 32];
-    for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let text = std::str::from_utf8(chunk).map_err(|_| PASSWORD_WRONG.to_string())?;
         key[index] = u8::from_str_radix(text, 16).map_err(|_| PASSWORD_WRONG.to_string())?;
     }
@@ -562,14 +562,14 @@ mod tests {
         let mut data = vec![0u8; padded];
         data[..plain.len()].copy_from_slice(plain);
         let mut previous = *iv;
-        for chunk in data.chunks_exact_mut(16) {
+        for chunk in data.as_chunks_mut::<16>().0 {
             for index in 0..16 {
                 chunk[index] ^= previous[index];
             }
             let mut block = GenericArray::clone_from_slice(chunk);
             cipher.encrypt_block(&mut block);
             chunk.copy_from_slice(&block);
-            previous = chunk.try_into().unwrap();
+            previous = *chunk;
         }
         data
     }

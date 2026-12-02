@@ -27,7 +27,7 @@ fn hex16(value: &str) -> Option<[u8; 16]> {
         return None;
     }
     let mut key = [0u8; 16];
-    for (index, chunk) in value.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         key[index] = u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
     }
     Some(key)

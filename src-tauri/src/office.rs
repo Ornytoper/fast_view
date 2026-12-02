@@ -115,10 +115,10 @@ fn discover_soffice() -> Option<PathBuf> {
     }
 
     // 3. Windows: реестр (InstallPath из деинсталлятора LibreOffice).
-    if cfg!(windows) {
-        if let Some(found) = soffice_from_windows_registry() {
-            return Some(found);
-        }
+    if cfg!(windows)
+        && let Some(found) = soffice_from_windows_registry()
+    {
+        return Some(found);
     }
 
     None
