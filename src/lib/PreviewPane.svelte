@@ -46,6 +46,40 @@
   /// Пока идёт подготовка/первый кадр — поверх видео показываем постер.
   let starting = $state(false);
   let starterTimer: ReturnType<typeof setTimeout> | null = null;
+  /// Пауза играющего видео на Wayland/WebKitGTK иногда блокирует отрисовку
+  /// на 1–2 с: если вызвать pause() сразу при уходе с видео, новый файл
+  /// (например, webp) уже лежит в DOM, но не показывается до конца
+  /// блокировки. Поэтому звук гасим сразу, а pause() — только после кадра,
+  /// где новый файл уже нарисован.
+  let stopFrame: number | null = null;
+  let stopTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function cancelScheduledStop() {
+    if (stopFrame !== null) {
+      cancelAnimationFrame(stopFrame);
+      stopFrame = null;
+    }
+    if (stopTimer !== null) {
+      clearTimeout(stopTimer);
+      stopTimer = null;
+    }
+  }
+
+  function scheduleStop(element: HTMLVideoElement) {
+    cancelScheduledStop();
+    // Уже на паузе — блокировки не будет, останавливать нечего.
+    if (element.paused) return;
+    stopFrame = requestAnimationFrame(() => {
+      stopFrame = requestAnimationFrame(() => {
+        stopFrame = null;
+        stopTimer = setTimeout(() => {
+          stopTimer = null;
+          // За это время мог открыться другой файл: чужой элемент не трогаем.
+          if (!videoActive && mediaEl === element) element.pause();
+        }, 120);
+      });
+    });
+  }
 
   const mediaPayload = $derived(
     view.status === "open" && view.payload.kind === "media" ? view.payload : null,
@@ -158,11 +192,16 @@
 
     if (!active) {
       if (view.status === "closed" || showingOther) {
-        element.pause();
+        // Звук выключаем сразу, а паузу откладываем до отрисовки нового
+        // файла: pause() играющего видео может заморозить кадр на 1–2 с.
+        element.muted = true;
+        scheduleStop(element);
         starting = false;
       }
       return;
     }
+
+    cancelScheduledStop();
 
     if (!url) return;
 
@@ -313,6 +352,7 @@
       if (watchdog) clearTimeout(watchdog);
       if (starterTimer) clearTimeout(starterTimer);
       if (seekHintTimer) clearTimeout(seekHintTimer);
+      cancelScheduledStop();
       // Снимаем обработчики, чтобы не копились между сменами файлов.
       element.removeEventListener("canplay", tryPlay);
       element.removeEventListener("loadeddata", tryPlay);
