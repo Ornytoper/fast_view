@@ -13,7 +13,9 @@
 Или по шагам:
 
     node tests/ui/make-preview.mjs     # собрать стенд в tests/ui/.site
-    node tests/ui/media-test.mjs       # прогнать сценарии
+    node tests/ui/media-test.mjs       # видео, навигация, диалоги
+    node tests/ui/unity-test.mjs       # Unity-архивы
+    node tests/ui/page-keys-test.mjs   # PgUp/PgDn из поиска/видео/iframe
 
 ## Переменные
 
@@ -26,6 +28,7 @@
 наведение не запускает), зацикливание коротких клипов, мультивыбор
 (Shift/Ctrl/Ctrl+A), корзина, диалоги (удаление/распаковка/пароль),
 прогресс распаковки, поиск с дебаунсом, AVIF-перекодирование,
-сохранение последней папки.
+сохранение последней папки, PgUp/PgDn при фокусе в поиске, на нативных
+контролах видео и внутри HTML-iframe.
 
 Сайт пишется в `tests/ui/.site` (в git не попадает).

@@ -241,6 +241,19 @@
     return current ? [current] : [];
   });
   const previewOpen = $derived(preview.status !== "closed");
+  // WebKitGTK не всегда присылает window.blur при переходе фокуса в iframe.
+  // Пока открыт HTML-превью, мягко возвращаем фокус из iframe в документ:
+  // клавиатура остаётся у списка, мышь и колесо внутри iframe работают.
+  $effect(() => {
+    const html =
+      previewOpen && preview.status === "open" && preview.payload.kind === "html";
+    if (!html) return;
+    const timer = setInterval(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLIFrameElement) active.blur();
+    }, 100);
+    return () => clearInterval(timer);
+  });
   const menuEntry = $derived(
     menu && menu.index >= 0 ? filtered[menu.index] : undefined,
   );
@@ -1118,6 +1131,9 @@
         directory: true,
         defaultPath: dialogValue,
       });
+      // Нативный пикер на Linux/GTK иногда возвращает фокус окну, а не
+      // webview: без этого PgUp/PgDn не работают до первого клика.
+      await getCurrentWebview().setFocus().catch(() => {});
       if (typeof selectedPath === "string") {
         // Нативный диалог — жест пользователя: путь разрешается сразу;
         // бэкенд сохранит его в зашифрованном блобе настроек.
@@ -1353,6 +1369,17 @@
   }
 
   function onSearchKeydown(event: KeyboardEvent) {
+    const direction = pageDirection(event);
+    if (direction) {
+      event.preventDefault();
+      (event.currentTarget as HTMLInputElement).blur();
+      if ((event.ctrlKey || event.metaKey) && previewOpen) {
+        scrollPreview(direction);
+      } else {
+        pageList(direction, event.shiftKey);
+      }
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       (event.currentTarget as HTMLInputElement).blur();
@@ -1388,6 +1415,45 @@
     );
   }
 
+  /** Направление PageUp/PageDown. `event.key` — запасной путь для раскладок
+   *  и клавиатур, где code приходит как Numpad9/Numpad3 и т.п. */
+  function pageDirection(event: KeyboardEvent): 1 | -1 | 0 {
+    if (event.key === "PageDown" || event.code === "PageDown") return 1;
+    if (event.key === "PageUp" || event.code === "PageUp") return -1;
+    return 0;
+  }
+
+  /** Сдвиг курсора на видимую страницу списка. */
+  function pageList(direction: 1 | -1, extend = false) {
+    const step = Math.max(1, pageRows || PAGE_STEP);
+    const target = Math.max(
+      0,
+      Math.min(filtered.length - 1, selected + direction * step),
+    );
+    if (extend) extendSelection(target);
+    else select(target);
+  }
+
+  /**
+   * PgUp/PgDn в capture-фазе: нативные медиа-контролы WebKit умеют
+   * останавливать всплытие клавиш, поэтому bubble-обработчик до них не
+   * доходит. В полях ввода клавиши остаются за кареткой.
+   */
+  function onPageKeyCapture(event: KeyboardEvent) {
+    const direction = pageDirection(event);
+    if (!direction || event.defaultPrevented) return;
+    if (dialog || menu || connectDialogOpen) return;
+    if (isTextEntry(event.target)) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    if ((event.ctrlKey || event.metaKey) && previewOpen) {
+      scrollPreview(direction);
+      return;
+    }
+    pageList(direction, event.shiftKey);
+  }
+
   /// Вставка текста в поле из пункта меню: клик по нативному меню — не
   /// жест для webview, поэтому execCommand('paste') и Clipboard API могут
   /// быть отклонены. Пробуем оба пути, иначе — подсказка.
@@ -1407,43 +1473,6 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    // Ctrl+PgUp/PgDn прокручивают превью, в том числе когда фокус попал
-    // на кнопку внутри панели (video controls, «Распаковать» и т.п.).
-    // Без модификатора PgUp/PgDn листают список файлов и папок.
-    if (
-      (event.code === "PageUp" || event.code === "PageDown") &&
-      (event.ctrlKey || event.metaKey) &&
-      previewOpen &&
-      !dialog &&
-      !menu &&
-      !connectDialogOpen &&
-      !isTextEntry(event.target)
-    ) {
-      event.preventDefault();
-      scrollPreview(event.code === "PageDown" ? 1 : -1);
-      return;
-    }
-
-    // PgUp/PgDn листают список на страницу независимо от того, куда
-    // попал фокус (кнопка в превью, медиа-контролы). В полях ввода клавиши
-    // остаются за кареткой.
-    if (
-      (event.code === "PageUp" || event.code === "PageDown") &&
-      !isTextEntry(event.target)
-    ) {
-      if (dialog || menu || connectDialogOpen) return;
-      event.preventDefault();
-      const step = Math.max(1, pageRows || PAGE_STEP);
-      const delta = event.code === "PageDown" ? step : -step;
-      const target = Math.max(
-        0,
-        Math.min(filtered.length - 1, selected + delta),
-      );
-      if (event.shiftKey) extendSelection(target);
-      else select(target);
-      return;
-    }
-
     if (isInteractive(event.target)) return;
     if (dialog || menu) {
       if (event.code === "Escape") {
@@ -1610,6 +1639,23 @@
   onMount(() => {
     let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+    // PgUp/PgDn — в capture-фазе, чтобы их не перехватывали нативные
+    // медиа-контролы WebKit.
+    const onPageKey = (event: KeyboardEvent) => onPageKeyCapture(event);
+    window.addEventListener("keydown", onPageKey, true);
+
+    // HTML-превью в iframe забирает фокус в отдельный документ, и keydown
+    // перестаёт доходить до окна. Возвращаем фокус в родительский документ
+    // (мышь и колесо внутри iframe продолжают работать).
+    const onWindowBlur = () => {
+      const active = document.activeElement;
+      if (!(active instanceof HTMLIFrameElement)) return;
+      setTimeout(() => {
+        if (document.activeElement === active) active.blur();
+      }, 0);
+    };
+    window.addEventListener("blur", onWindowBlur);
+
     const unlistenOpen = listen<OpenRequest>("open-request", (event) => {
       void handleOpenRequest(event.payload);
     });
@@ -1704,6 +1750,8 @@
     })();
 
     return () => {
+      window.removeEventListener("keydown", onPageKey, true);
+      window.removeEventListener("blur", onWindowBlur);
       if (refreshTimer) clearTimeout(refreshTimer);
       if (prefetchTimer) clearTimeout(prefetchTimer);
       if (saveTimer) clearTimeout(saveTimer);

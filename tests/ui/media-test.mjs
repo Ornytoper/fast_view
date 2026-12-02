@@ -427,21 +427,29 @@ const cursorIndex = () =>
     ),
   );
 const pageRows = await page.locator(".row").count();
+const pageStep = await page.evaluate(() => {
+  const list = document.querySelector(".file-list");
+  const row = document.querySelector(".row");
+  return Math.max(
+    1,
+    Math.floor(list.clientHeight / row.getBoundingClientRect().height) - 1,
+  );
+});
 const pageBefore = await cursorIndex();
 await page.keyboard.press("PageDown");
 await page.waitForTimeout(250);
 const pageDownIndex = await cursorIndex();
 check(
   "PgDown двигает курсор по списку",
-  pageDownIndex === Math.min(pageRows - 1, pageBefore + 10),
-  `${pageBefore} -> ${pageDownIndex}`,
+  pageDownIndex === Math.min(pageRows - 1, pageBefore + pageStep),
+  `${pageBefore} -> ${pageDownIndex} (шаг ${pageStep})`,
 );
 await page.keyboard.press("PageUp");
 await page.waitForTimeout(250);
 const pageUpIndex = await cursorIndex();
 check(
   "PgUp возвращает курсор",
-  pageUpIndex === Math.max(0, pageDownIndex - 10),
+  pageUpIndex === Math.max(0, pageDownIndex - pageStep),
   `${pageDownIndex} -> ${pageUpIndex}`,
 );
 
