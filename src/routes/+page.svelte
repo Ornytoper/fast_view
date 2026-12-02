@@ -320,7 +320,7 @@
     selectPath?: string,
     openAfter = false,
     historyMode: HistoryMode = "push",
-  ) {
+  ): Promise<boolean> {
     const id = ++dirRequestId;
     const fromDir = dir;
     listError = null;
@@ -332,7 +332,7 @@
     dirLoading = true;
     try {
       const list = await listDir(path);
-      if (id !== dirRequestId) return;
+      if (id !== dirRequestId) return true;
       entries = list;
       dir = path;
       // Запоминаем последнюю папку: приложение стартует с неё.
@@ -352,8 +352,13 @@
       if (openAfter && target && (!selectPath || index >= 0)) {
         void openPreviewFor(target);
       }
+      return true;
     } catch (e) {
-      if (id === dirRequestId) listError = String(e);
+      if (id === dirRequestId) {
+        listError = String(e);
+        return false;
+      }
+      return true;
     } finally {
       if (id === dirRequestId) dirLoading = false;
     }
@@ -648,11 +653,17 @@
   /// выше (например, после открытия папки через D-Bus/диск).
   const canGoBack = $derived(historyIndex > 0 || (!!dir && parentDir(dir) !== dir));
 
-  function goBack() {
+  async function goBack() {
     if (historyIndex > 0) {
       historyIndex -= 1;
-      void loadDir(history[historyIndex], undefined, false, "restore");
-      return;
+      // Папку из истории могли удалить или переименовать: тогда «Назад»
+      // не должен упираться в ENOENT, если у текущей папки есть родитель.
+      if (await loadDir(history[historyIndex], undefined, false, "restore")) {
+        return;
+      }
+      // Удаляем несуществующую запись и идём вверх по текущему пути.
+      history = history.slice(0, historyIndex);
+      historyIndex = history.length - 1;
     }
     // История исчерпана, но родитель есть: «Назад» работает как «Вверх».
     goUp();
