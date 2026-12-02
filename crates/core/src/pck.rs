@@ -537,6 +537,12 @@ mod tests {
     use super::*;
     use aes::cipher::{BlockEncrypt, KeyInit};
     use std::fs;
+    use std::sync::Mutex;
+
+    /// HCPK-тесты делят глобальный ключ (`keys::set_hcpk`), поэтому
+    /// параллельный запуск даёт гонку: один тест выставляет ключ, другой
+    /// его сбрасывает. Сериализуем только тесты, работающие с ключом.
+    static HCPK_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     /// Тестовый ключ: в репозитории ключевого материала нет, конфигурация
     /// задаётся через `keys::set_hcpk`.
@@ -655,6 +661,9 @@ mod tests {
 
     #[test]
     fn lists_and_extracts_hcpk() {
+        let _key = HCPK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, false);
@@ -676,6 +685,9 @@ mod tests {
 
     #[test]
     fn hcpk_corrupt_md5_is_reported() {
+        let _key = HCPK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, true);
@@ -695,6 +707,9 @@ mod tests {
 
     #[test]
     fn hcpk_wrong_key_is_reported() {
+        let _key = HCPK_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let pack = tmp.path().join("game.pck");
         build_hcpk(&pack, false);
