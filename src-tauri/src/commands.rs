@@ -635,8 +635,8 @@ pub async fn extract_archive(
     }
 
     let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
-    if !matches!(ext.as_str(), "rpa" | "zip" | "7z" | "pck") {
-        return Err("распаковка поддерживается для .rpa, .zip, .7z и .pck".into());
+    if !matches!(ext.as_str(), "rpa" | "zip" | "7z" | "rar" | "pck") {
+        return Err("распаковка поддерживается для .rpa, .zip, .7z, .rar и .pck".into());
     }
 
     let parent = canonical

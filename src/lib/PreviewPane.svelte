@@ -2,6 +2,7 @@
   import { debugLog } from "./api";
   import { formatSize } from "./format";
   import { t } from "./i18n";
+  import { isExtractable } from "./list";
   import PdfView from "./PdfView.svelte";
   import type { Entry, PreviewState } from "./types";
 
@@ -545,7 +546,7 @@
           ? " · " + $t("archiveTruncated")
           : ""}
       </p>
-      {#if ["rpa", "zip", "7z", "pck"].includes(view.entry.ext ?? "")}
+      {#if isExtractable(view.entry)}
         <div class="actions extract-row">
           <button
             type="button"

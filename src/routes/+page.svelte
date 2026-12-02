@@ -46,6 +46,7 @@
   import {
     ICON_SIZES,
     filterEntries,
+    isExtractable,
     isImage,
     isVideo,
     nearestIconSize,
@@ -157,8 +158,10 @@
   let networkRequestId = 0;
 
   const BINARY_CHOICE_KEY = "fastview.binaryChoice";
-  /// Шаг PgUp/PgDn по списку файлов, когда превью закрыто.
+  /// Шаг PgUp/PgDn по списку файлов, пока FileList не сообщил высоту окна.
   const PAGE_STEP = 10;
+  /// Сколько строк видно в списке: обновляет FileList через bind:pageRows.
+  let pageRows = $state(1);
 
   function readBinaryChoice(): Record<string, "open" | "hex"> {
     try {
@@ -688,7 +691,7 @@
 
   function activate(entry: Entry) {
     if (entry.isDir) void loadDir(entry.path);
-    else if (["rpa", "zip", "7z", "pck"].includes(entry.ext ?? "")) openExtractDialog(entry);
+    else if (isExtractable(entry)) openExtractDialog(entry);
     else void requestOpenExternal(entry.path, entry.name);
   }
 
@@ -1365,10 +1368,12 @@
   }
 
   function onKeydown(event: KeyboardEvent) {
-    // PgUp/PgDn прокручивают превью даже если фокус попал на кнопку
-    // внутри панели (video controls, «Распаковать» и т.п.).
+    // Ctrl+PgUp/PgDn прокручивают превью, в том числе когда фокус попал
+    // на кнопку внутри панели (video controls, «Распаковать» и т.п.).
+    // Без модификатора PgUp/PgDn листают список файлов и папок.
     if (
       (event.code === "PageUp" || event.code === "PageDown") &&
+      (event.ctrlKey || event.metaKey) &&
       previewOpen &&
       !dialog &&
       !menu &&
@@ -1377,6 +1382,26 @@
     ) {
       event.preventDefault();
       scrollPreview(event.code === "PageDown" ? 1 : -1);
+      return;
+    }
+
+    // PgUp/PgDn листают список на страницу независимо от того, куда
+    // попал фокус (кнопка в превью, медиа-контролы). В полях ввода клавиши
+    // остаются за кареткой.
+    if (
+      (event.code === "PageUp" || event.code === "PageDown") &&
+      !isTextEntry(event.target)
+    ) {
+      if (dialog || menu || connectDialogOpen) return;
+      event.preventDefault();
+      const step = Math.max(1, pageRows || PAGE_STEP);
+      const delta = event.code === "PageDown" ? step : -step;
+      const target = Math.max(
+        0,
+        Math.min(filtered.length - 1, selected + delta),
+      );
+      if (event.shiftKey) extendSelection(target);
+      else select(target);
       return;
     }
 
@@ -1517,16 +1542,6 @@
         event.preventDefault();
         if (event.shiftKey) extendSelection(filtered.length - 1);
         else select(filtered.length - 1);
-        break;
-      case "PageDown":
-        event.preventDefault();
-        if (previewOpen) scrollPreview(1);
-        else select(Math.min(filtered.length - 1, selected + PAGE_STEP));
-        break;
-      case "PageUp":
-        event.preventDefault();
-        if (previewOpen) scrollPreview(-1);
-        else select(Math.max(0, selected - PAGE_STEP));
         break;
       case "Backspace":
         event.preventDefault();
@@ -1849,6 +1864,7 @@
         {selected}
         {marked}
         {iconSize}
+        bind:pageRows
         onselect={selectRow}
         onactivate={activate}
         onmenu={openMenu}

@@ -80,6 +80,13 @@ export function isImage(entry: Entry): boolean {
   return !entry.isDir && !!entry.ext && IMAGE_EXTS.has(entry.ext);
 }
 
+/// Форматы, для которых есть «Распаковать»: RPA/ZIP/7z/RAR/PCK.
+const EXTRACTABLE_EXTS = new Set(["rpa", "zip", "7z", "pck", "rar"]);
+
+export function isExtractable(entry: Entry): boolean {
+  return !entry.isDir && !!entry.ext && EXTRACTABLE_EXTS.has(entry.ext);
+}
+
 const THUMB_EXTS = new Set([
   "png",
   "jpg",

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "#lib/i18n.ts";
+  import { isExtractable } from "#lib/list.ts";
   import type { Entry } from "#lib/types.ts";
 
   let {
@@ -73,7 +74,7 @@
       onclick={() => run(onopen)}>{$t("open")}</button
     >
   {/if}
-  {#if entry && ["rpa", "zip", "7z", "pck"].includes(entry.ext ?? "") && selectionCount <= 1}
+  {#if entry && isExtractable(entry) && selectionCount <= 1}
     <button
       type="button"
       role="menuitem"

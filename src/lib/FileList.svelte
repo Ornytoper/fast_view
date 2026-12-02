@@ -12,6 +12,7 @@
     selected,
     marked,
     iconSize = 20,
+    pageRows = $bindable(1),
     onselect,
     onactivate,
     onmenu,
@@ -23,6 +24,8 @@
     selected: number;
     marked: Set<string>;
     iconSize?: number;
+    /// Сколько строк помещается в окне: шаг PgUp/PgDn в родителе.
+    pageRows?: number;
     onselect: (index: number, modifiers: SelectModifiers) => void;
     onactivate: (entry: Entry) => void;
     onmenu: (index: number, event: MouseEvent) => void;
@@ -72,6 +75,12 @@
     observer.observe(element);
     viewportHeight = element.clientHeight;
     return () => observer.disconnect();
+  });
+
+  $effect(() => {
+    viewportHeight;
+    rowHeight;
+    pageRows = Math.max(1, Math.floor(viewportHeight / rowHeight) - 1);
   });
 
   $effect(() => {

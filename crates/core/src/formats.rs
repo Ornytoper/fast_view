@@ -1,8 +1,9 @@
 use std::{
     fs::File,
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
     path::Path,
-    process::Command,
+    process::{Command, Output, Stdio},
+    sync::OnceLock,
 };
 
 use serde::Serialize;
@@ -237,39 +238,133 @@ fn list_rpa(path: &Path) -> Result<ArchiveData, String> {
     })
 }
 
-/// RAR через CLI: чистого Rust-ридера нет, используем `7z l -slt -p-`.
+/// RAR читается нативно через `rar-reader` (порт libarchive, BSD-2-Clause):
+/// без внешнего 7-Zip и без несовместимого с GPL кода UnRAR.
 fn list_rar(path: &Path) -> Result<ArchiveData, String> {
-    let text = run_7z_list(path)?;
-    let mut entries = parse_7z_slt(&text);
-    let total = entries.len();
-    let truncated = total > MAX_ARCHIVE_ENTRIES;
-    entries.truncate(MAX_ARCHIVE_ENTRIES);
+    let archive =
+        rar_reader::Archive::open_path(path, rar_reader::Limits::default()).map_err(rar_error)?;
+    let all = archive.entries();
+    let total = all.len();
+    let entries = all
+        .iter()
+        .take(MAX_ARCHIVE_ENTRIES)
+        .map(|entry| ArchiveEntry {
+            name: entry.name.clone(),
+            size: entry.size,
+            is_dir: entry.is_dir(),
+        })
+        .collect();
 
-    let format = extension(path).unwrap_or_else(|| "rar".into());
     Ok(ArchiveData {
-        format,
+        format: "rar".into(),
         entries,
-        truncated,
+        truncated: total > MAX_ARCHIVE_ENTRIES,
         total,
     })
 }
 
-fn run_7z_list(path: &Path) -> Result<String, String> {
-    for binary in ["7z", "7zz", "7za"] {
-        let output = Command::new(binary)
-            .args(["l", "-slt", "-p-", "--"])
-            .arg(path)
-            .output();
-
-        let Ok(output) = output else {
-            continue;
-        };
-        if output.status.success() {
-            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+/// Понятное сообщение об ошибке RAR: имя и версия формата не нужны,
+/// а «encrypted headers» стоит объяснить.
+pub(crate) fn rar_error(error: rar_reader::Error) -> String {
+    match error {
+        rar_reader::Error::Unsupported(rar_reader::Unsupported::EncryptedHeaders) => {
+            "RAR с зашифрованными заголовками: нужен пароль".into()
         }
+        other => format!("RAR: {other}"),
+    }
+}
+
+/// Ищет CLI 7-Zip в PATH (`7z`, `7zz` или `7za`).
+///
+/// Основной RAR-ридер — `rar-reader`; 7-Zip нужен только как запасной
+/// путь для зашифрованных архивов и RAR4 solid. Своих копий UnRAR-кода
+/// проект не содержит: его лицензия несовместима с GPL-2.0.
+pub(crate) fn seven_zip_binary() -> Option<&'static str> {
+    static BINARY: OnceLock<Option<&'static str>> = OnceLock::new();
+    *BINARY.get_or_init(|| {
+        ["7z", "7zz", "7za"].into_iter().find(|binary| {
+            Command::new(binary)
+                .arg("i")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        })
+    })
+}
+
+/// Запускает 7z и при необходимости передаёт пароль через stdin.
+///
+/// Пароль в аргументах (`-p…`) был бы виден другим процессам через `ps`;
+/// 7-Zip умеет читать его строкой из стандартного ввода.
+pub(crate) fn output_with_password(
+    mut command: Command,
+    password: Option<&str>,
+) -> std::io::Result<Output> {
+    command
+        .stdin(if password.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    if let Some(password) = password
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        // Если 7z не спросит пароль, запись просто останется в закрытом
+        // канале — ошибку не считаем фатальной.
+        let _ = writeln!(stdin, "{password}");
+    }
+    child.wait_with_output()
+}
+
+/// Текст ошибки 7z: последняя непустая строка stderr (или stdout).
+pub(crate) fn seven_zip_failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let text = if stderr.trim().is_empty() {
+        stdout
+    } else {
+        stderr
+    };
+    let detail = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("неизвестная ошибка");
+    format!("7zip: {detail}")
+}
+
+/// Заголовок RAR через `7z l -slt`. Возвращает текст листинга и признак
+/// того, что хотя бы одна запись зашифрована (`Encrypted = +`).
+pub(crate) fn seven_zip_listing(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<(String, bool), String> {
+    let binary = seven_zip_binary()
+        .ok_or_else(|| "для RAR нужен 7-Zip: установите пакет 7zip".to_string())?;
+    let mut command = Command::new(binary);
+    command.arg("l").arg("-slt");
+    if password.is_none() {
+        // Явный «пароля нет»: иначе 7z ждал бы ввод на stdin.
+        command.arg("-p-");
+    }
+    command.arg("--").arg(path);
+
+    let output =
+        output_with_password(command, password).map_err(|error| format!("7zip: {error}"))?;
+    if !output.status.success() {
+        return Err(seven_zip_failure(&output));
     }
 
-    Err("не удалось прочитать архив: установите 7zip".into())
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let encrypted = text.lines().any(|line| line.trim() == "Encrypted = +");
+    Ok((text, encrypted))
 }
 
 /// Разбор вывода `7z l -slt`: блоки `Path =`, `Size =`, `Folder = +`.

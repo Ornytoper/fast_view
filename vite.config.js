@@ -38,7 +38,8 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      //    и target: иначе cargo-кэш и сборочные артефакты вызывают HMR-шторм.
+      ignored: ["**/src-tauri/**", "**/target/**"],
     },
   },
 }));
