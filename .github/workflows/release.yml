@@ -49,7 +49,21 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
-      - run: npm ci
+      # registry.npmjs.org иногда отвечает слишком медленно: npm падает с
+      # EIDLETIMEOUT, и релиз срывается из-за сети, а не из-за кода.
+      # Повторяем установку, прежде чем считать сборку сломанной.
+      - name: Install npm dependencies
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if npm ci; then
+              exit 0
+            fi
+            echo "::warning::npm ci failed (attempt $attempt/3), retrying in 15s"
+            sleep 15
+          done
+          echo "::error::npm ci failed after 3 attempts"
+          exit 1
 
       - name: Checks
         if: matrix.os == 'ubuntu-24.04'
