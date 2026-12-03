@@ -32,6 +32,8 @@ pub struct Bootstrap {
     pub dir: String,
     pub file: Option<String>,
     pub open_preview: bool,
+    /// Сетевой URL из CLI/D-Bus: фронт открывает диалог подключения.
+    pub network_url: Option<String>,
 }
 
 /// Стартовое состояние: `--preview <file>`, путь из argv, `FASTVIEW_DIR` или `$HOME`.
@@ -71,12 +73,16 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
         dir: dir.to_string_lossy().into_owned(),
         file: request
             .as_ref()
-            .filter(|request| !request.is_dir)
+            .filter(|request| !request.is_dir && !request.is_network)
             .map(|request| request.path.clone()),
         open_preview: request
             .as_ref()
             .map(|request| request.open_preview)
             .unwrap_or(false),
+        network_url: request
+            .as_ref()
+            .filter(|request| request.is_network)
+            .map(|request| request.path.clone()),
     })
 }
 /// Один логический диск для селектора в топ-панели.

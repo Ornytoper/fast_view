@@ -22,7 +22,11 @@ const port = server.address().port;
 
 const repo = path.resolve(here, "..", "..");
 const root = path.join(repo, "fixtures");
-const chromePath = process.env.CHROME_PATH ?? "/home/siarhei-lukin/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome";
+// Браузер: CHROME_PATH (по умолчанию — Chromium из кэша playwright-core;
+// на другой машине укажите CHROME_PATH).
+const chromePath =
+  process.env.CHROME_PATH ??
+  (chromium.executablePath() ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
 const browser = await chromium.launch({ executablePath: chromePath, headless: true });
 const page = await browser.newPage({ viewport: { width: 1200, height: 780 } });
 const errors = [];
@@ -119,7 +123,16 @@ check(
 );
 await page.screenshot({ path: path.join(here, "layout-preview.png") });
 let s = await state();
-check("клик: первое видео играет", s.t > 0.1 && s.ready >= 2 && s.muted, JSON.stringify(s));
+// На macOS (и в Chrome на Mac) автоплей запускается со звуком —
+// см. fix "play videos with sound on macOS and Windows".
+const macAutoplay = /Macintosh/.test(
+  await page.evaluate(() => navigator.userAgent),
+);
+check(
+  "клик: первое видео играет",
+  s.t > 0.1 && s.ready >= 2 && s.muted === !macAutoplay,
+  JSON.stringify(s),
+);
 
 // клик по другому видео переключает и запускает
 await (await row("clip2.mp4")).click();
@@ -200,7 +213,8 @@ check(
 await page.keyboard.press("Escape");
 await page.waitForTimeout(200);
 
-// мультивыбор: Shift — диапазон, Ctrl — добавить, Ctrl+A — всё
+// мультивыбор: Shift — диапазон, Ctrl (Cmd на macOS) — добавить, Ctrl+A — всё
+const modKey = process.platform === "darwin" ? "Meta" : "Control";
 await (await row("doc.docx")).click();
 await (await row("sample.zip")).click({ modifiers: ["Shift"] });
 let selectedRows = await page.locator(".row.selected").count();
@@ -210,11 +224,11 @@ check(
   (await page.locator(".statusbar").innerText()).includes("Выбрано: 6"),
 );
 
-await (await row("tone.mp3")).click({ modifiers: ["Control"] });
+await (await row("tone.mp3")).click({ modifiers: [modKey] });
 selectedRows = await page.locator(".row.selected").count();
 check("Ctrl+клик добавляет строку", selectedRows === 7, `выбрано ${selectedRows}`);
 
-await (await row("tone.mp3")).click({ modifiers: ["Control"] });
+await (await row("tone.mp3")).click({ modifiers: [modKey] });
 selectedRows = await page.locator(".row.selected").count();
 check("Ctrl+клик убирает строку", selectedRows === 6, `выбрано ${selectedRows}`);
 

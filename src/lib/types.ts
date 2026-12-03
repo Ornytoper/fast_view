@@ -139,6 +139,8 @@ export type Bootstrap = {
   dir: string;
   file: string | null;
   openPreview: boolean;
+  /** Сетевой URL из CLI/drag&drop: открыть диалог подключения. */
+  networkUrl: string | null;
 };
 
 /** Логический диск Windows (для селектора в топ-панели). */

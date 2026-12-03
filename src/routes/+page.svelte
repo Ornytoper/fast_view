@@ -1743,7 +1743,15 @@
           .catch(() => {});
         // Предки стартовой папки в истории: «Назад» поднимается до корня.
         seedHistory(initial.dir);
-        await loadDir(initial.dir, initial.file ?? undefined, initial.openPreview);
+        // Сетевой адрес из CLI/drag&drop — сразу диалог подключения.
+        if (initial.networkUrl) {
+          openConnectDialog(initial.networkUrl);
+        }
+        await loadDir(
+          initial.dir,
+          initial.networkUrl ? undefined : (initial.file ?? undefined),
+          initial.openPreview,
+        );
       } catch (e) {
         listError = String(e);
       }

@@ -41,7 +41,8 @@ const port = server.address().port;
 
 const chromePath =
   process.env.CHROME_PATH ??
-  "/home/siarhei-lukin/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome";
+  (chromium.executablePath() ??
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
 const browser = await chromium.launch({ executablePath: chromePath, headless: true });
 const page = await browser.newPage({ viewport: { width: 1200, height: 780 } });
 const errors = [];
