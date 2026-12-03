@@ -13,4 +13,8 @@ vite.config.ts.timestamp-*
 /fixtures/
 /static/pdfjs/
 
+# Локальный CARGO_HOME: при сборке в изолированном окружении (агенты, CI-песочницы)
+# кэш реестра кладут в проект, чтобы не писать в ~/.cargo.
+/.cargo-home/
+
 tests/ui/.site/
