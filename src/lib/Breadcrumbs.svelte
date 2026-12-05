@@ -35,7 +35,9 @@
       ];
       let acc = root;
       for (const part of dir.slice(root.length).split("\\").filter(Boolean)) {
-        acc += `${part}\\`;
+        // Без хвостового разделителя: `D:\Games`, а не `D:\Games\` —
+        // пути от крошек должны совпадать с путями из листинга.
+        acc = acc.endsWith("\\") ? acc + part : `${acc}\\${part}`;
         result.push({ name: part, path: acc });
       }
       return { posixRoot: false, crumbs: result };

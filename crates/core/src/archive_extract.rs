@@ -973,6 +973,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn zip_extract_does_not_write_through_symlinks() {
         use std::os::unix::fs::symlink;
@@ -1064,6 +1065,7 @@ mod tests {
         assert!(dest.join("ok.txt").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn rar_extract_does_not_create_dirs_through_symlinks() {
         use std::os::unix::fs::symlink;

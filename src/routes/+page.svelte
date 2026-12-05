@@ -1268,8 +1268,12 @@
     if (dialog?.kind !== "delete") return;
     // Страховка гонки: все удаляемые пути обязаны лежать в папке,
     // которая сейчас на экране, иначе бэкенд их честно отклонит.
+    // Сравнение без хвостовых разделителей: `D:\Games` и `D:\Games\`
+    // это одна и та же папка (так делаются пути из крошек/истории).
+    const strip = (path: string) => path.replace(/[\\/]+$/, "");
+    const current = strip(dir);
     const stale = dialog.entries.filter(
-      (entry) => parentDir(entry.path) !== dir,
+      (entry) => strip(parentDir(entry.path)) !== current,
     );
     if (stale.length > 0 || dirLoading) {
       dialogError = $t("staleSelection");
