@@ -13,6 +13,8 @@
   import {
     allowDialogDir,
     bootstrap,
+    clipboardRead,
+    clipboardWrite,
     createDir,
     extractArchive,
     getSettings,
@@ -1489,22 +1491,55 @@
     pageList(direction, event.shiftKey);
   }
 
-  /// Вставка текста в поле из пункта меню: клик по нативному меню — не
-  /// жест для webview, поэтому execCommand('paste') и Clipboard API могут
-  /// быть отклонены. Пробуем оба пути, иначе — подсказка.
+  /// Вставка текста в поле из пункта меню macOS: клик по нативному меню —
+  /// не жест для webview, поэтому execCommand('paste') и Clipboard API
+  /// могут быть отклонены. Основной путь — чтение pasteboard в Rust.
   async function pasteIntoInput(input: HTMLInputElement) {
+    try {
+      const text = await clipboardRead();
+      if (text) insertIntoInput(input, text);
+      return;
+    } catch {
+      // arboard недоступен (не macOS) — пробуем нативные пути webview.
+    }
     if (document.execCommand("paste")) return;
     try {
       const text = await navigator.clipboard.readText();
-      if (text) {
-        const start = input.selectionStart ?? input.value.length;
-        const end = input.selectionEnd ?? input.value.length;
-        input.value = input.value.slice(0, start) + text + input.value.slice(end);
-        input.dispatchEvent(new Event("input", { bubbles: true }));
-      }
+      if (text) insertIntoInput(input, text);
     } catch {
       showNotice($t("pasteShortcutHint"));
     }
+  }
+
+  /// Вставляет текст на место выделения и держит каретку после него:
+  /// без setSelectionRange каретка остаётся в конце старого значения.
+  function insertIntoInput(input: HTMLInputElement, text: string) {
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    input.value = input.value.slice(0, start) + text + input.value.slice(end);
+    const caret = start + text.length;
+    input.setSelectionRange(caret, caret);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /// Copy/Cut текста из поля через бэкенд: execCommand('copy'/'cut') из
+  /// обработчика меню-события WKWebView тоже может быть отклонён.
+  async function copyFromInput(input: HTMLInputElement, cut: boolean) {
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    if (start === null || end === null || start === end) return;
+    try {
+      await clipboardWrite(input.value.slice(start, end));
+    } catch (error) {
+      if (!document.execCommand(cut ? "cut" : "copy")) {
+        showNotice(String(error));
+        return;
+      }
+    }
+    if (!cut) return;
+    input.value = input.value.slice(0, start) + input.value.slice(end);
+    input.setSelectionRange(start, start);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
   function onKeydown(event: KeyboardEvent) {
@@ -1711,14 +1746,18 @@
       }, 200);
     });
 
-    // Пункты Edit-меню macOS (клик мышью): клавиатура обрабатывается
-    // native-механизмами webview и нашим keydown, меню — здесь.
+    // Пункты Edit-меню macOS (клик мышью и Cmd+X/C/V/A — ускорители
+    // перехватываются меню до webview): в поле ввода команды идут через
+    // буфер обмена бэкенда, в списке файлов — как раньше по keydown.
     const unlistenMenu = listen<string>("app-menu", (event) => {
       const active = document.activeElement;
       if (isInteractive(active)) {
         // Фокус в поле ввода: эмулируем нативные текстовые команды.
-        if (event.payload === "copy" || event.payload === "cut") {
-          document.execCommand(event.payload);
+        if (
+          (event.payload === "copy" || event.payload === "cut") &&
+          active instanceof HTMLInputElement
+        ) {
+          void copyFromInput(active, event.payload === "cut");
         } else if (event.payload === "selectAll" && active instanceof HTMLInputElement) {
           active.select();
         } else if (event.payload === "paste" && active instanceof HTMLInputElement) {

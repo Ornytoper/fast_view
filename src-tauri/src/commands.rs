@@ -1166,6 +1166,43 @@ pub fn open_external(
     open::that(&canonical).map_err(|e| e.to_string())
 }
 
+/// Текст буфера обмена для вставки в поле ввода из Edit-меню macOS.
+///
+/// Клик по нативному меню не является жестом webview, поэтому
+/// `document.execCommand("paste")` и `navigator.clipboard.readText()`
+/// в WKWebView могут быть отклонены. Читаем pasteboard на стороне Rust —
+/// это работает всегда (macOS не запрашивает разрешение на чтение).
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn clipboard_read() -> Result<String, String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn clipboard_read() -> Result<String, String> {
+    Err("clipboard read is only wired up for the macOS Edit menu".into())
+}
+
+/// Запись текста в буфер обмена для Copy/Cut в полях ввода из меню.
+/// Заодно не зависит от жеста: execCommand('copy') из обработчика
+/// меню-события WKWebView тоже может отклонить.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn clipboard_write(text: String) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+pub fn clipboard_write(_text: String) -> Result<(), String> {
+    Err("clipboard write is only wired up for the macOS Edit menu".into())
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

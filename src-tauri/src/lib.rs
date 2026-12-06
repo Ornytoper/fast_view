@@ -46,15 +46,18 @@ pub fn debug_log(line: &str) {
     );
 }
 
-/// Меню macOS без перехвата Cmd+C/X/V/A.
+/// Меню macOS.
 ///
-/// Дефолтное меню Tauri содержит Edit с предопределёнными пунктами
-/// (Cut/Copy/Paste/Select All), чьи key equivalents обрабатываются до
-/// webview — до обработчиков клавиатуры приложения нажатия не доходят,
-/// и вставка скопированных файлов не работает. Здесь Cut/Copy/Paste/
-/// Select All — свои пункты без ускорителей: клавиатура уходит прямо в
-/// webview (в полях ввода её обрабатывает сам WKWebView, в списке файлов —
-/// наш keydown), а клик по пункту меню форвардится во фронтенд событием.
+/// Пункты Cut/Copy/Paste/Select All — свои, с ускорителями Cmd+X/C/V/A.
+/// Предопределённые пункты (`paste()` и т.п.) не подходят: их эквиваленты
+/// клавиш перехватываются до webview и событий не порождают, поэтому
+/// вставка скопированных файлов в списке не работала. Но и пункты без
+/// ускорителей не годятся: WKWebView не исполняет Cmd+V сам, если в меню
+/// нет совпадения — вставка не работала в полях ввода (например, пароль
+/// архива). С ускорителями на своих пунктах клавиша перехватывается меню
+/// и форвардится фронтенду событием `app-menu`: там она маршрутизуется —
+/// в поле ввода через команды буфера обмена (`clipboard_read`/
+/// `clipboard_write`, arboard), в списке файлов — как раньше по keydown.
 #[cfg(target_os = "macos")]
 fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
@@ -71,7 +74,8 @@ fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
         .build()?;
 
     let edit_menu = SubmenuBuilder::new(app, "Edit")
-        // Undo/Redo не конфликтуют с обработчиками приложения.
+        // Undo/Redo предопределённые: их ускорители (Cmd+Z) приложению
+        // не нужны, конфликта с обработчиками нет.
         .undo()
         .redo()
         .separator()
@@ -80,28 +84,28 @@ fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
             "edit-cut",
             "Cut",
             true,
-            None::<&str>,
+            Some("Cmd+X".parse()?),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-copy",
             "Copy",
             true,
-            None::<&str>,
+            Some("Cmd+C".parse()?),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-paste",
             "Paste",
             true,
-            None::<&str>,
+            Some("Cmd+V".parse()?),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-select-all",
             "Select All",
             true,
-            None::<&str>,
+            Some("Cmd+A".parse()?),
         )?)
         .build()?;
 
@@ -227,6 +231,8 @@ pub fn run() {
             commands::rename_path,
             commands::trash_paths,
             commands::paste_paths,
+            commands::clipboard_read,
+            commands::clipboard_write,
             commands::get_settings,
             commands::set_settings,
             commands::resolve_path,

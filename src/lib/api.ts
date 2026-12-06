@@ -59,6 +59,11 @@ export const trashPaths = (paths: string[]) =>
   invoke<void>("trash_paths", { paths });
 export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
   invoke<string[]>("paste_paths", { paths, destDir, cut });
+/// Буфер обмена через бэкенд: клик по нативному меню macOS — не жест
+/// webview, поэтому navigator.clipboard из его обработчика ненадёжен.
+export const clipboardRead = () => invoke<string>("clipboard_read");
+export const clipboardWrite = (text: string) =>
+  invoke<void>("clipboard_write", { text });
 
 export const networkSupportedSchemes = () =>
   invoke<string[]>("network_supported_schemes");

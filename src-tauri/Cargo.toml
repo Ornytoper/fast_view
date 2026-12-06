@@ -35,6 +35,12 @@ libc = "0.2"
 zeroize = "1"
 aes-gcm = "0.10"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Чтение/запись буфера обмена для пунктов Edit-меню macOS: клик по
+# нативному меню не является жестом webview, поэтому navigator.clipboard
+# в WKWebView может отклонить доступ. Через arboard это работает всегда.
+arboard = "3"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # Перечисление логических дисков для селектора в топ-панели.
 windows-sys = { version = "0.61", features = [
