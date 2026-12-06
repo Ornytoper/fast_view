@@ -38,8 +38,9 @@ pub struct Settings {
     /// Папки, разрешённые нативным диалогом для распаковки. На диск попадает
     /// только зашифрованный блоб (см. `allowedExtractDirsEnc`); webview
     /// не может подделать его и может лишь повторно использовать сохранённый
-    /// пользователем.
-    #[serde(default, skip_serializing)]
+    /// пользователем. `skip_deserializing` обязателен: без него webview
+    /// подсунул бы список через `set_settings`, и он зашифровался бы в блоб.
+    #[serde(default, skip_serializing, skip_deserializing)]
     pub allowed_extract_dirs: Vec<String>,
 }
 
@@ -135,6 +136,9 @@ impl Settings {
         self.network_favorites.retain(|favorite| {
             crate::network::is_supported(&favorite.url) && !favorite.display_name.is_empty()
         });
+        for favorite in &mut self.network_favorites {
+            favorite.url = strip_url_password(&favorite.url);
+        }
         self
     }
 
@@ -151,6 +155,19 @@ pub(crate) fn config_dir() -> PathBuf {
         return PathBuf::from(dir);
     }
     dirs::config_dir().unwrap_or_else(std::env::temp_dir)
+}
+
+/// Пароль в избранном не хранится принципиально, но пользователь мог
+/// ввести его прямо в URL (`smb://user:pass@host/share`) — срезаем.
+/// Имя пользователя не секрет и остаётся.
+fn strip_url_password(url: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.password().is_some() {
+        let _ = parsed.set_password(None);
+    }
+    parsed.into()
 }
 
 /// Ключ блоба настроек: генерируется один раз и хранится в `keys.json`.
@@ -283,6 +300,48 @@ mod tests {
         fs::write(&foreign, "not json").unwrap();
         assert_eq!(settings_key(&foreign), None);
         assert_eq!(fs::read_to_string(&foreign).unwrap(), "not json");
+    }
+
+    #[test]
+    fn webview_cannot_forge_allowed_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        // JSON вебвью (set_settings) с подделанным списком папок.
+        fs::write(
+            &path,
+            r#"{"allowedExtractDirs":["/etc","/root"],"sortKey":"name"}"#,
+        )
+        .unwrap();
+        let keys = tmp.path().join("fastview/keys.json");
+
+        let loaded = Settings::load_with(&path, &keys).unwrap();
+        assert!(
+            loaded.allowed_extract_dirs.is_empty(),
+            "поле не десериализуется из JSON"
+        );
+
+        // И через save подделка не попадает в блоб.
+        loaded.save_with(&path, &keys).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("allowedExtractDirsEnc"), "{text}");
+    }
+
+    #[test]
+    fn favorite_url_password_is_stripped() {
+        let settings = Settings {
+            network_favorites: vec![NetworkFavorite {
+                id: "x".into(),
+                display_name: "share on host".into(),
+                url: "smb://user:s3cret@host/share".into(),
+                username: Some("user".into()),
+                domain: None,
+                options: Default::default(),
+            }],
+            ..Settings::default()
+        }
+        .normalized();
+
+        assert_eq!(settings.network_favorites[0].url, "smb://user@host/share");
     }
 
     #[test]

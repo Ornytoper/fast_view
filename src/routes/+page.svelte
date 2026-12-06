@@ -1005,9 +1005,20 @@
     readOnly: boolean,
     insecure: boolean,
   ) {
+    const parsed = new URL(url);
+    // Креды, вписанные прямо в URL (smb://user:pass@host), в избранное не
+    // попадают: пароль не сохраняем никогда, имя пользователя переносим
+    // в отдельное поле.
+    if (!username && parsed.username) {
+      username = decodeURIComponent(parsed.username);
+    }
+    if (parsed.username || parsed.password) {
+      parsed.username = "";
+      parsed.password = "";
+      url = parsed.toString();
+    }
     const id = networkFavoriteId(url, username);
     if (networkFavorites.some((favorite) => favorite.id === id)) return;
-    const parsed = new URL(url);
     const host = parsed.host;
     const share = parsed.pathname.replace(/^\//, "").split("/")[0] || "";
     networkFavorites = [
