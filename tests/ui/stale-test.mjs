@@ -68,13 +68,20 @@ const mock = `
 const indexPath = path.join(site, "index.html");
 let html = fs.readFileSync(indexPath, "utf8");
 const marker = "/*stale-mock*/";
-html = html.replace("</head>", `<script>${mock}</script></head>`);
+// Мок добавляем один раз: повторный запуск теста не должен накапливать
+// копии скрипта в index.html (второй `const callbacks` даёт SyntaxError).
 if (!html.includes(marker)) {
-  // Маркер не нужен для работы, просто перезаписываем с моком.
+  html = html.replace("</head>", `<script>${marker}${mock}</script></head>`);
+  fs.writeFileSync(indexPath, html);
 }
-fs.writeFileSync(indexPath, html);
 
-const browser = await chromium.launch({ headless: true });
+const browser = await chromium.launch({
+  // Браузер: CHROME_PATH (по умолчанию — Chromium из кэша playwright-core;
+  // на другой машине укажите CHROME_PATH), как в остальных UI-тестах.
+  executablePath:
+    process.env.CHROME_PATH ?? chromium.executablePath() ?? undefined,
+  headless: true,
+});
 const page = await browser.newPage({ viewport: { width: 1200, height: 780 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));

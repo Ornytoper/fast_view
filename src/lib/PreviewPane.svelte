@@ -88,9 +88,12 @@
     view.status === "open" && view.payload.kind === "media" ? view.payload : null,
   );
   const videoActive = $derived(mediaPayload?.video === true);
-  const showingOther = $derived(
-    view.status === "open" &&
-    !(view.payload.kind === "media" && view.payload.video)
+  /// Рамку с <video> и подложкой-постером показываем только пока реально
+  /// играем видео или ждём его первый кадр по постеру. Иначе (confirm,
+  /// error, текст, картинка) рамка осталась бы на экране с последним
+  /// кадром предыдущего видео — выглядит как «залипший кэш» в превью.
+  const showMedia = $derived(
+    videoActive || (view.status === "loading" && poster !== null),
   );
   const preparing = $derived(view.status === "loading" || starting);
   /// AVIF/TIFF WebKit не умеет — их сначала перекодирует ffmpeg.
@@ -189,12 +192,11 @@
     const active = videoActive;
     if (!element) return;
 
-    const showingOther =
-      view.status === "open" &&
-      !(view.payload.kind === "media" && view.payload.video);
-
     if (!active) {
-      if (view.status === "closed" || showingOther) {
+      // Гасим видео во всех состояниях, кроме перехода к следующему видео
+      // (loading + постер уже готов): confirm/error/текст/картинка/закрыто.
+      // Без этого кадр и звук старого видео «залипали» поверх confirm.
+      if (!showMedia) {
         // Звук выключаем сразу, а паузу откладываем до отрисовки нового
         // файла: pause() играющего видео может заморозить кадр на 1–2 с.
         element.muted = true;
@@ -422,7 +424,7 @@
   </header>
 
   <div class="body" bind:this={bodyEl}>
-    <div class="media-holder" class:hidden={showingOther}>
+    <div class="media-holder" class:hidden={!showMedia}>
       <div class="media-frame">
       {#key mediaEpoch}
         <!-- svelte-ignore a11y_media_has_caption -->
