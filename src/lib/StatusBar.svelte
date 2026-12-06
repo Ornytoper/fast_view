@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { getVersion } from "@tauri-apps/api/app";
-  import { formatDate, formatSize } from "./format";
+  import { formatDate, formatSize, displayPath } from "./format";
   import { dateLocale, locale, t } from "./i18n";
   import type { Entry } from "./types";
 
@@ -35,7 +35,9 @@
 </script>
 
 <footer class="statusbar">
-  <span class="status-name" title={entry?.path ?? ""}>{entry?.name ?? "—"}</span>
+  <span class="status-name" title={entry ? displayPath(entry.path) : ""}>
+    {entry?.name ?? "—"}
+  </span>
   <span class="status-meta">{typeLabel}</span>
   {#if entry && !entry.isDir}
     <span class="status-meta">{formatSize(entry.size)}</span>

@@ -36,7 +36,7 @@
     trashPaths,
     videoPoster,
   } from "#lib/api.ts";
-  import { parentDir } from "#lib/format.ts";
+  import { displayPath, parentDir } from "#lib/format.ts";
   import {
     detectLocale,
     locale,
@@ -102,14 +102,23 @@
 
   /// Разрешён ли путь для распаковки в этой сессии: поддерево папки
   /// на экране или корень, восстановленный из зашифрованного блоба.
+  /// Сравнение нормализует verbatim-префикс и разделители: на Windows
+  /// пути приходят с `\`, из пикера и диалогов — с `\` и `/` вперемешку.
   function extractPathAllowed(path: string): boolean {
+    const norm = (value: string) => displayPath(value).replace(/\\/g, "/");
     if (!path) return false;
-    if (allowedExtractDirs.some((root) => path === root || path.startsWith(`${root}/`))) {
+    const candidate = norm(path);
+    if (
+      allowedExtractDirs.some((root) => {
+        const base = norm(root);
+        return candidate === base || candidate.startsWith(`${base}/`);
+      })
+    ) {
       return true;
     }
     // Внутри папки на экране распаковка разрешена всегда.
-    const current = dir.endsWith("/") ? dir : `${dir}/`;
-    return path === dir || path.startsWith(current);
+    const current = norm(dir);
+    return candidate === current || candidate.startsWith(`${current}/`);
   }
   let clipboard = $state<{ paths: string[]; cut: boolean } | null>(null);
   // Диски Windows: на других ОС список пуст, селектор не рисуется.
@@ -1088,13 +1097,15 @@
     // свалка из разных сборок в одном каталоге никому не нужна.
     const remembered =
       !unity && extractPathAllowed(lastExtractDir) ? lastExtractDir : "";
-    dialogValue = remembered || `${parentDir(entry.path)}/${stem}`;
+    dialogValue =
+      remembered || `${displayPath(parentDir(entry.path))}/${stem}`;
     dialog = { kind: "extract", entry, result: null, unity };
   }
 
   function openExtractFolderDialog() {
     if (dialog?.kind !== "extract") return;
-    const parent = dialogValue.trim() || parentDir(dialog.entry.path);
+    const parent =
+      dialogValue.trim() || displayPath(parentDir(dialog.entry.path));
     dialogValue = "";
     dialogError = null;
     dialog = { kind: "extractFolder", entry: dialog.entry, parent };
@@ -1112,7 +1123,7 @@
     try {
       const created = await createDir(dialog.parent, name);
       dialog = { kind: "extract", entry: dialog.entry, result: null, unity: extractUnity };
-      dialogValue = created;
+      dialogValue = displayPath(created);
     } catch (error) {
       dialogError = String(error);
       // Родитель мог оказаться вне разрешённых корней — предлагаем
@@ -1137,7 +1148,8 @@
       if (typeof selectedPath === "string") {
         // Нативный диалог — жест пользователя: путь разрешается сразу;
         // бэкенд сохранит его в зашифрованном блобе настроек.
-        const allowed = await allowDialogDir(selectedPath).catch(() => null);
+        const raw = await allowDialogDir(selectedPath).catch(() => null);
+        const allowed = raw ? displayPath(raw) : null;
         if (allowed) {
           dialogValue = allowed;
           if (!allowedExtractDirs.includes(allowed)) {
@@ -1169,7 +1181,7 @@
       );
       // Цель Unity-распаковки не запоминаем как «последнюю папку архива».
       if (!extractUnity) {
-        lastExtractDir = result.dest;
+        lastExtractDir = displayPath(result.dest);
         persistSettings();
       }
       dialog = { kind: "extract", entry, result, unity: extractUnity };

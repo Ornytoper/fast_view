@@ -58,6 +58,17 @@ export function uncRoot(
  * `\\?\D:\…` (её отдаёт canonicalize в Rust): корень диска — `D:\`,
  * выше которого родителя нет; для UNC родитель — `\\server\share`.
  */
+/**
+ * Путь для показа человеку и подстановки в диалоги. Rust отдаёт
+ * канонические пути в verbatim-форме `\\?\D:\…` (Windows) — префикс
+ * нужен файловой системе, но не пользователю; обе формы равнозначны.
+ */
+export function displayPath(path: string): string {
+  if (path.startsWith("\\\\?\\UNC\\")) return `\\\\${path.slice(8)}`;
+  if (path.startsWith("\\\\?\\")) return path.slice(4);
+  return path;
+}
+
 export function parentDir(path: string): string {
   const unc = uncRoot(path);
   if (unc) {
