@@ -410,12 +410,20 @@
 
   /** Перечитывает папку после изменений на диске, сохраняя выбор. */
   async function refresh() {
+    // Навигация в полёте: список ещё от старой папки, а бэкенд уже
+    // переключился на новую — читали бы мы старую и отменили бы
+    // загрузку новой (общий dirRequestId). Пропускаем: свежий список
+    // придёт с loadDir, а следующие события watcher'а уже по новой папке.
+    if (dirLoading) return;
+    // Фиксируем папку на момент старта: если во время чтения ушли в
+    // другую папку (или она удалена), результат применять нельзя.
+    const targetDir = dir;
     const fallbackPath = current?.path ?? null;
     const openPath = preview.status === "closed" ? null : preview.entry.path;
     const id = ++dirRequestId;
     try {
-      const list = await listDir(dir);
-      if (id !== dirRequestId) return;
+      const list = await listDir(targetDir);
+      if (id !== dirRequestId || targetDir !== dir) return;
       if (sameListing(entries, list)) return;
 
       // Курсор мог уехать стрелками, пока читали папку: сохраняем
@@ -433,7 +441,7 @@
         closePreview();
       }
     } catch (e) {
-      if (id === dirRequestId) listError = String(e);
+      if (id === dirRequestId && targetDir === dir) listError = String(e);
     }
   }
 
