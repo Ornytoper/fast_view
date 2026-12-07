@@ -39,10 +39,12 @@ const ARCHIVE_EXTS: &[&str] = &[
 ];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "tif", "tiff", "ico", "rpgmvp",
+    "png_",
 ];
 const AUDIO_EXTS: &[&str] = &[
     "mp3", "ogg", "oga", "ogx", "wav", "flac", "m4a", "m4b", "opus", "aac", "weba", "aif", "aiff",
-    "aifc", "wma", "ape", "mka", "wv", "dsf", "dff", "ac3", "dts", "mpc",
+    "aifc", "wma", "ape", "mka", "wv", "dsf", "dff", "ac3", "dts", "mpc", "rpgmvo", "rpgmvm",
+    "ogg_", "m4a_",
 ];
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "avi", "m4v"];
 
@@ -152,9 +154,12 @@ pub fn is_probably_text(head: &[u8]) -> bool {
 }
 
 pub fn mime_for_path(path: &Path) -> String {
-    if extension(path).as_deref() == Some("rpgmvp") {
-        // Содержимое — PNG после расшифровки.
-        return "image/png".into();
+    match extension(path).as_deref() {
+        // RPG Maker MV/MZ: содержимое известно после расшифровки.
+        Some("rpgmvp" | "png_") => return "image/png".into(),
+        Some("rpgmvo" | "ogg_") => return "audio/ogg".into(),
+        Some("rpgmvm" | "m4a_") => return "audio/mp4".into(),
+        _ => {}
     }
     mime_guess::from_path(path)
         .first_or_octet_stream()
@@ -163,8 +168,11 @@ pub fn mime_for_path(path: &Path) -> String {
 }
 
 pub fn detect_mime(path: &Path, head: &[u8]) -> String {
-    if extension(path).as_deref() == Some("rpgmvp") {
-        return "image/png".into();
+    match extension(path).as_deref() {
+        Some("rpgmvp" | "png_") => return "image/png".into(),
+        Some("rpgmvo" | "ogg_") => return "audio/ogg".into(),
+        Some("rpgmvm" | "m4a_") => return "audio/mp4".into(),
+        _ => {}
     }
     // Бандлы Unity начинаются с `UnityFS`, но `infer` их не знает и охотно
     // принимает за что-то другое — проверяем до эвристик.

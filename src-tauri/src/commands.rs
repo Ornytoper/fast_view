@@ -350,6 +350,25 @@ async fn finish_media(
     };
 
     if !video {
+        // RPG Maker MV/MZ: аудио зашифровано — расшифровываем в кэш,
+        // дальше играет расшифрованный .ogg/.m4a (нативно или через MP3-прокси).
+        let source_path = source.to_path_buf();
+        let cache_dir = state.cache_dir().to_path_buf();
+        let search_root = state.deepest_allowed_ancestor(source);
+        let decrypted = tauri::async_runtime::spawn_blocking(move || {
+            crate::rpgm::ensure_audio(&source_path, &cache_dir, search_root.as_deref())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let source = match decrypted {
+            Ok(Some(path)) => path,
+            Ok(None) => source.to_path_buf(),
+            Err(error) => {
+                crate::debug_log(&format!("rpgm audio failed: {error}"));
+                source.to_path_buf()
+            }
+        };
+
         // Аудио, которое webview не играет нативно (ogg/opus в WKWebView,
         // wma/ape/экзотика везде), перекодируется в MP3.
         let source_path = source.to_path_buf();
