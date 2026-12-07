@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' fastview: http://fastview.localhost data: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; font-src 'self' fastview: http://fastview.localhost data:; frame-src fastview: http://fastview.localhost; media-src 'self' fastview: http://fastview.localhost http://127.0.0.1:*; connect-src ipc: http://ipc.localhost fastview: http://fastview.localhost http://127.0.0.1:*"
+      "csp": "default-src 'self'; base-uri 'none'; form-action 'none'; img-src 'self' fastview: http://fastview.localhost data: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; font-src 'self' fastview: http://fastview.localhost data:; frame-src fastview: http://fastview.localhost; media-src 'self' fastview: http://fastview.localhost http://127.0.0.1:*; connect-src ipc: http://ipc.localhost fastview: http://fastview.localhost http://127.0.0.1:*"
     }
   },
   "bundle": {

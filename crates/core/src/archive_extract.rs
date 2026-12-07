@@ -624,6 +624,31 @@ fn extract_rar(
     Ok(written)
 }
 
+/// Суммарный размер файлов в дереве `dir`: симлинки не раскрываем
+/// (после `7z x -snl-` их быть не должно), считаем только обычные
+/// файлы, папки обходим рекурсивно.
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        // file_type у DirEntry симлинки не раскрывает: ссылки в дереве
+        // не должны вести нас за пределы папки распаковки.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        } else if file_type.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
 /// Запасной путь для зашифрованных архивов и RAR4 solid: внешний 7-Zip.
 /// `known` — уже посчитанные (байты, файлы, зашифрованность) из rar-reader;
 /// для зашифрованных заголовков их приходится брать из листинга 7z.
@@ -693,6 +718,16 @@ fn extract_rar_with_7z(
                 error
             },
         );
+    }
+
+    // Проверка выше доверяет метаданным архива, а 7z пишет на диск
+    // столько, сколько реально распакуется: заниженные заголовки
+    // позволяют написать на диск гигабайты мимо лимита. Считаем
+    // фактический размер; при превышении возвращаем ошибку, а
+    // частичную распаковку удалит откат в extract_limited.
+    let extracted = dir_size(dest);
+    if extracted > limit {
+        return Err(LIMIT_EXCEEDED.into());
     }
 
     // 7z не отдаёт процентный прогресс в пайп: индикатор до конца
@@ -1110,6 +1145,24 @@ mod tests {
         .unwrap();
         assert_eq!(count, 1);
         assert_eq!(fs::read(dest.join("dir/note.txt")).unwrap(), b"hello rar");
+    }
+
+    #[test]
+    fn rar_7z_fallback_checks_real_size_against_limit() {
+        if seven_zip_binary().is_none() {
+            return; // 7z не установлен — тест пропускаем
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("a.rar");
+        build_rar(&archive, &[("note.txt", b"hello rar bytes")]);
+
+        let dest = tmp.path().join("out");
+        // Метаданные говорят «0 байт», а 7z запишет реальные: лимит
+        // должен сработать по факту распаковки, а не по заголовкам.
+        let error = extract_rar_with_7z(&archive, &dest, None, 5, Some((0, 0, false)), &mut |_| {})
+            .unwrap_err();
+        assert_eq!(error, LIMIT_EXCEEDED);
     }
 
     #[test]

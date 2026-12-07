@@ -14,8 +14,9 @@ edition = "2024"
 license = "GPL-2.0-only"
 # Минимальная поддерживаемая версия Rust: edition 2024 и resolver 3 требуют
 # компилятор не старше 1.85, а `is_multiple_of` — 1.87. Вендоренный
-# unity-rs-core требует 1.88, поэтому нижняя граница поднята.
-rust-version = "1.88"
+# unity-rs-core требует 1.88, calamine 0.39 — 1.89, поэтому нижняя граница
+# поднята до 1.89.
+rust-version = "1.89"
 
 [profile.release]
 codegen-units = 1

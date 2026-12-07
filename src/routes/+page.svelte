@@ -497,7 +497,7 @@
           return;
         }
         if (remembered === "open") {
-          void requestOpenExternal(entry.path, entry.name);
+          void requestOpenExternal(entry.path);
           closePreview();
           return;
         }
@@ -721,16 +721,12 @@
     }
   }
 
-  /** Открытие с подтверждением для потенциально исполняемых файлов. */
-  async function requestOpenExternal(path: string, name: string) {
+  /** Открытие потенциально исполняемого файла: подтверждение показывает
+   *  бэкенд нативным диалогом (жест пользователя, не вебвью). */
+  async function requestOpenExternal(path: string) {
     try {
       await openExternal(path);
     } catch (error) {
-      if (String(error).includes("executable-open-needs-confirmation")) {
-        dialogError = null;
-        dialog = { kind: "confirmOpen", entry: { name, path, isDir: false, size: 0, modifiedMs: 0, ext: path.split(".").pop() ?? null, hasSubdirs: false } };
-        return;
-      }
       dialogError = String(error);
     }
   }
@@ -739,7 +735,7 @@
     if (entry.isDir) void loadDir(entry.path);
     else if (isExtractable(entry)) openExtractDialog(entry);
     else if (isUnity(entry)) openExtractDialog(entry, true);
-    else void requestOpenExternal(entry.path, entry.name);
+    else void requestOpenExternal(entry.path);
   }
 
   function rememberChoice(choice: "open" | "hex", entry: Entry) {
@@ -754,7 +750,7 @@
 
   function handleOpen(entry: Entry, remember: boolean) {
     if (remember) rememberChoice("open", entry);
-    void requestOpenExternal(entry.path, entry.name);
+    void requestOpenExternal(entry.path);
     closePreview();
   }
 
@@ -764,6 +760,10 @@
   }
 
   async function handleOpenRequest(request: OpenRequest) {
+    // payload приходит по IPC извне (D-Bus/CLI): структуру не доверяем —
+    // битое или пустое событие не должно ломать список.
+    if (!request || typeof request.path !== "string" || !request.path) return;
+
     // Сетевые адреса (smb://...) не открываются напрямую: показываем
     // диалог подключения с подставленным адресом (как «Подключение к
     // серверу» в Finder); уже смонтированную шару открываем по пути.
@@ -1359,24 +1359,11 @@
     void dialogSubmit();
   }
 
-  /** Подтверждение запуска исполняемого файла из диалога. */
-  async function confirmOpenExternal() {
-    if (dialog?.kind !== "confirmOpen") return;
-    const path = dialog.entry.path;
-    dialog = null;
-    try {
-      await openExternal(path, true);
-    } catch (error) {
-      showNotice(String(error));
-    }
-  }
-
+  /** Подтверждение запуска исполняемого файла показывает бэкенд нативным
+   *  диалогом, поэтому здесь остаётся только маршрутизация диалогов UI. */
   async function dialogSubmit() {
     if (!dialog) return;
     switch (dialog.kind) {
-      case "confirmOpen":
-        await confirmOpenExternal();
-        break;
       case "extract":
         await runExtract();
         break;
@@ -2109,7 +2096,6 @@
     onrunRename={() => void runRename()}
     onrunNewFolder={() => void runNewFolder()}
     onrunDelete={() => void runDelete()}
-    onconfirmOpen={() => void confirmOpenExternal()}
   />
 {/if}
 

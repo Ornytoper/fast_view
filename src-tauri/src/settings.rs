@@ -35,12 +35,13 @@ pub struct Settings {
     /// принципиально; имя пользователя и домен хранятся в открытом виде —
     /// это метаданные, а не секрет.
     pub network_favorites: Vec<NetworkFavorite>,
-    /// Папки, разрешённые нативным диалогом для распаковки. На диск попадает
-    /// только зашифрованный блоб (см. `allowedExtractDirsEnc`); webview
-    /// не может подделать его и может лишь повторно использовать сохранённый
-    /// пользователем. `skip_deserializing` обязателен: без него webview
-    /// подсунул бы список через `set_settings`, и он зашифровался бы в блоб.
-    #[serde(default, skip_serializing, skip_deserializing)]
+    /// Папки, разрешённые нативным диалогом для распаковки. Список принадлежит
+    /// бэкенду: webview не может его задать (`skip_deserializing` — иначе он
+    /// подсунул бы список через `set_settings`, и он зашифровался бы в блоб),
+    /// а на диск попадает только зашифрованный блоб (`save_with` вырезает
+    /// открытый ключ). Сериализуется в ответе `get_settings`, чтобы UI мог
+    /// подставить разрешённую папку распаковки.
+    #[serde(default, skip_deserializing)]
     pub allowed_extract_dirs: Vec<String>,
 }
 
@@ -95,22 +96,43 @@ impl Settings {
         self.save_with(path, &Self::keys_path())
     }
 
+    /// Добавляет папку, разрешённую нативным диалогом, в зашифрованный блоб.
+    /// Вызывается из `allow_dialog_dir`: этот жест — единственный способ
+    /// открыть путь вне текущих корней (ADR 0002, §3).
+    pub fn add_extract_dir(&mut self, dir: &str) {
+        if !self
+            .allowed_extract_dirs
+            .iter()
+            .any(|existing| existing == dir)
+        {
+            self.allowed_extract_dirs.push(dir.to_string());
+        }
+        self.allowed_extract_dirs.truncate(MAX_ALLOWED_EXTRACT_DIRS);
+    }
+
     fn save_with(&self, path: &Path, keys_path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
 
         let mut value = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        if !self.allowed_extract_dirs.is_empty()
-            && let Some(blob) = encrypt_dirs(&self.allowed_extract_dirs, keys_path)
-        {
+        // Открытый список на диск не пишем: только зашифрованный блоб.
+        value
+            .as_object_mut()
+            .map(|object| object.remove("allowedExtractDirs"));
+        if !self.allowed_extract_dirs.is_empty() {
+            if let Some(blob) = encrypt_dirs(&self.allowed_extract_dirs, keys_path) {
+                value["allowedExtractDirsEnc"] = serde_json::Value::String(blob);
+            }
+        } else if let Some(blob) = existing_blob(path) {
+            // `set_settings` приходит с пустым списком (поле не
+            // десериализуется): не затираем сохранённый блоб — он принадлежит
+            // бэкенду, а не вебвью.
             value["allowedExtractDirsEnc"] = serde_json::Value::String(blob);
         }
 
         let json = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
-        let temporary = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        fs::write(&temporary, json).map_err(|e| e.to_string())?;
-        fs::rename(&temporary, path).map_err(|e| e.to_string())
+        write_atomic(path, &json)
     }
 
     /// Файл ключей (`keys.json`): пользовательские ключи форматов плюс
@@ -170,6 +192,40 @@ fn strip_url_password(url: &str) -> String {
     parsed.into()
 }
 
+/// Существующий блоб из файла настроек (если он есть и разбирается).
+fn existing_blob(path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("allowedExtractDirsEnc")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// Атомарная запись: временный файл со случайным именем и O_EXCL, затем
+/// rename. Предсказуемое имя (pid) можно заранее занять симлинком.
+fn write_atomic(path: &Path, json: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
+    let suffix: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+    let temporary = path.with_extension(format!("json.tmp-{}-{suffix}", std::process::id()));
+    if let Err(error) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| file.write_all(json.as_bytes()))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
 /// Ключ блоба настроек: генерируется один раз и хранится в `keys.json`.
 ///
 /// Это защита приватности (пути не лежат в settings.json открытым текстом),
@@ -204,13 +260,34 @@ fn settings_key(keys_path: &Path) -> Option<[u8; 32]> {
     if let Some(parent) = keys_path.parent() {
         fs::create_dir_all(parent).ok()?;
     }
-    fs::write(keys_path, serde_json::to_string_pretty(&json).ok()?).ok()?;
+    // Права ужесточаем ДО записи: файл мог уже существовать с более широким
+    // режимом (создан старой версией приложения). Создание — тоже 0600.
+    #[cfg(unix)]
+    tighten_keys(keys_path);
+    let pretty = serde_json::to_string_pretty(&json).ok()?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(keys_path, fs::Permissions::from_mode(0o600)).ok()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    use std::io::Write;
+    options
+        .open(keys_path)
+        .and_then(|mut file| file.write_all(pretty.as_bytes()))
+        .ok()?;
+    // Сбой установки прав не отменяет ключ: он уже записан и пригоден,
+    // а повторная попытка ужесточить произойдёт при следующем вызове.
+    #[cfg(unix)]
+    tighten_keys(keys_path);
     Some(key)
+}
+
+#[cfg(unix)]
+fn tighten_keys(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
 }
 
 /// Шифрует список папок AES-256-GCM: nonce || ciphertext, hex-строкой.
@@ -399,5 +476,50 @@ mod tests {
             loaded.icon_size, 20,
             "старый конфиг получает размер по умолчанию"
         );
+    }
+
+    #[test]
+    fn empty_list_does_not_erase_blob() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let keys = tmp.path().join("fastview/keys.json");
+
+        let mut settings = Settings::default();
+        settings.add_extract_dir("/tmp/dest");
+        settings.save_with(&path, &keys).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("allowedExtractDirsEnc")
+        );
+
+        // `set_settings` приходит с пустым списком: блоб должен остаться.
+        Settings::default().save_with(&path, &keys).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("allowedExtractDirsEnc"), "{text}");
+        assert_eq!(
+            Settings::load_with(&path, &keys)
+                .unwrap()
+                .allowed_extract_dirs,
+            vec!["/tmp/dest".to_string()]
+        );
+    }
+
+    #[test]
+    fn plaintext_dirs_never_reach_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let keys = tmp.path().join("fastview/keys.json");
+
+        let mut settings = Settings::default();
+        settings.add_extract_dir("/tmp/secret-place");
+        settings.save_with(&path, &keys).unwrap();
+
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("/tmp/secret-place"), "{text}");
+        assert!(!text.contains("allowedExtractDirs\""), "{text}");
+        // Но в ответе `get_settings` список есть: UI подставляет папку.
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("/tmp/secret-place"), "{json}");
     }
 }

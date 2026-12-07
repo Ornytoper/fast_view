@@ -398,8 +398,11 @@
     const url = fontUrl;
     if (!url) return;
 
+    // JSON.stringify даёт корректно экранированную строку в двойных кавычках:
+    // путь к шрифту (имя файла из каталога пользователя) не может оборвать
+    // `src:url("…")` и не внедрит лишние токены в CSS.
     const style = document.createElement("style");
-    style.textContent = `@font-face{font-family:"fastview-preview";src:url("${url}");}`;
+    style.textContent = `@font-face{font-family:"fastview-preview";src:url(${JSON.stringify(url)});}`;
     document.head.appendChild(style);
     return () => style.remove();
   });

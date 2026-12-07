@@ -79,6 +79,46 @@ fn gvfs_escape(value: &str) -> String {
     out
 }
 
+/// Percent-кодирует компонент URL (userinfo: логин/домен/пароль): кодируется
+/// всё, кроме unreserved-байтов RFC 3986 (`A-Za-z0-9-._~`), включая `%` →
+/// `%25`. Сырые `@ / ; : # ?` из введённых пользователем значений иначе
+/// перестроили бы authority — подключение к чужому хосту с кредами
+/// пользователя (фишинг). Не-ASCII байты кодируются побайтно, что для
+/// UTF-8 эквивалентно кодированию символа.
+pub fn percent_encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        let ch = byte as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Заменяет userinfo вида `//user:pass@host` на `//***@host`: системные
+/// утилиты могут эхо-нуть URL с учётными данными в stderr, а тот уходит в
+/// UI. Userinfo — всё между `//` и первым `@`, если до следующего `/`
+/// (начала пути); разделители `//` и `@` сохраняем.
+pub fn redact_url_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("//") {
+        out.push_str(&rest[..pos + 2]);
+        rest = &rest[pos + 2..];
+        let limit = rest.find('/').unwrap_or(rest.len());
+        if let Some(at) = rest[..limit].find('@') {
+            out.push_str("***");
+            rest = &rest[at..];
+        }
+        // Иначе это не учётные данные — продолжаем поиск со следующего `//`.
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Декодирует percent-кодирование пути URL (url::path() возвращает
 /// закодированные значения, а в mount spec GVfs попадают декодированные).
 fn percent_decode(value: &str) -> String {
@@ -332,5 +372,50 @@ mod tests {
         let url = Url::parse("smb://server/share/folder").unwrap();
         let server = server_url(&url).unwrap();
         assert_eq!(server.as_str(), "smb://server/");
+    }
+
+    #[test]
+    fn percent_encode_component_keeps_unreserved_only() {
+        // unreserved RFC 3986 проходит как есть.
+        assert_eq!(
+            percent_encode_component("plain-user.name_~tag9"),
+            "plain-user.name_~tag9"
+        );
+        // Символы, ломающие authority, кодируются.
+        assert_eq!(
+            percent_encode_component("a@b/c:d;e#f?g"),
+            "a%40b%2Fc%3Ad%3Be%23f%3Fg"
+        );
+        // `%` сам становится `%25`, иначе двойное декодирование сломало бы URL.
+        assert_eq!(percent_encode_component("50%"), "50%25");
+        assert_eq!(percent_encode_component("user name"), "user%20name");
+        // Не-ASCII кодируется побайтно (UTF-8): «пароль» → %D0%BF...
+        assert_eq!(
+            percent_encode_component("пароль"),
+            "%D0%BF%D0%B0%D1%80%D0%BE%D0%BB%D1%8C"
+        );
+        assert_eq!(percent_encode_component(""), "");
+    }
+
+    #[test]
+    fn redact_url_userinfo_replaces_credentials() {
+        assert_eq!(
+            redact_url_userinfo("mount failed: //user:secret@host/share"),
+            "mount failed: //***@host/share"
+        );
+        // Userinfo без пароля тоже убираем.
+        assert_eq!(redact_url_userinfo("smb://user@host/"), "smb://***@host/");
+        // URL без userinfo не трогаем.
+        assert_eq!(
+            redact_url_userinfo("path //host/share/file"),
+            "path //host/share/file"
+        );
+        // Несколько URL в одном stderr — каждый чистится.
+        assert_eq!(
+            redact_url_userinfo("first //a:p@h1/x\nsecond //b:p@h2"),
+            "first //***@h1/x\nsecond //***@h2"
+        );
+        // `@` после `/` — уже не userinfo.
+        assert_eq!(redact_url_userinfo("//host/sh@re"), "//host/sh@re");
     }
 }

@@ -363,22 +363,20 @@ check(
 await page.locator(".modal button", { hasText: "Закрыть" }).click();
 await page.waitForTimeout(200);
 
-// исполняемый файл: подтверждение запуска
+// исполняемый файл: подтверждение запуска показывает бэкенд нативным
+// диалогом, вебвью диалога не создаёт
 await (await row("run.sh")).click();
 await page.keyboard.press("Enter");
 await page.waitForTimeout(400);
-const openDialogText = await page.locator(".modal").innerText().catch(() => "");
 check(
-  "исполняемый файл просит подтверждение",
-  (await page.locator(".modal").count()) === 1 && openDialogText.includes("Запустить файл?"),
-  openDialogText.split("\n")[0],
+  "открытие исполняемого файла не создаёт диалог вебвью",
+  (await page.locator(".modal").count()) === 0,
 );
-await page.locator(".modal button", { hasText: "Открыть" }).first().click();
-await page.waitForTimeout(400);
 const opened = await page.evaluate(() => window.__opened ?? "");
+const nativeConfirm = await page.evaluate(() => window.__nativeConfirm ?? "");
 check(
-  "после подтверждения файл открыт",
-  opened.endsWith("run.sh"),
+  "исполняемый файл открыт после подтверждения",
+  opened.endsWith("run.sh") && nativeConfirm.endsWith("run.sh"),
   opened,
 );
 

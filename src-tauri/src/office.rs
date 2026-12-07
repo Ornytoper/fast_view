@@ -1,7 +1,5 @@
 use std::{
-    collections::hash_map::DefaultHasher,
     fs,
-    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -17,21 +15,26 @@ const OFFICE_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Ключ кэша: путь + mtime + размер.
 pub fn file_key(path: &Path) -> String {
-    let mut hasher = DefaultHasher::new();
-    path.hash(&mut hasher);
+    // SHA-256: ключ строится из имён файлов, которые задаёт атакующий,
+    // и 64-битный DefaultHasher коллидирует за ~2^32 попыток — подмена
+    // кэшированного PDF чужим файлом.
+    let mut hasher = sha2::Sha256::new();
+    use sha2::Digest;
+    hasher.update(path.as_os_str().as_encoded_bytes());
+    hasher.update([0xff]);
 
     if let Ok(meta) = fs::metadata(path) {
-        meta.len().hash(&mut hasher);
+        hasher.update(meta.len().to_le_bytes());
         let modified = meta
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
-        modified.hash(&mut hasher);
+        hasher.update(modified.to_le_bytes());
     }
 
-    format!("{:016x}", hasher.finish())
+    format!("{:x}", hasher.finalize())
 }
 
 /// LibreOffice-конвертер: последовательная очередь + кэш PDF на диске.

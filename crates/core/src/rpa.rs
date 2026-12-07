@@ -14,6 +14,13 @@ const MAX_NAME_CHARS: usize = 512;
 /// Заголовок RPA — короткая строка; длиннее этого файла не бывает.
 const MAX_HEADER_LINE: u64 = 4096;
 
+/// Потолок индекса RPA — и сжатых, и распакованных байт.
+const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Потолок числа записей индекса — как MAX_ENTRIES в pck.rs:
+/// pickle-словарь не должен порождать миллионы записей в памяти.
+const MAX_ENTRIES: usize = 1_000_000;
+
 #[derive(Debug, Clone)]
 pub struct RpaPart {
     pub offset: u64,
@@ -61,15 +68,30 @@ impl RpaArchive {
             _ => return Err("не Ren'Py RPA архив (неизвестный заголовок)".into()),
         };
 
+        // Смещение индекса взято из заголовка файла, поэтому недоверенное:
+        // за пределами файла оно должно отсекаться, а не вести к чтению
+        // всего остатка.
+        let file_len = reader
+            .get_ref()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .len();
+        if offset >= file_len {
+            return Err("смещение индекса RPA вне размера файла".into());
+        }
+
         reader
             .seek(SeekFrom::Start(offset))
             .map_err(|e| e.to_string())?;
+        // Сжатый индекс тоже ограничен: читать в память весь остаток
+        // файла нельзя.
         let mut compressed = Vec::new();
         reader
+            .by_ref()
+            .take(MAX_INDEX_BYTES)
             .read_to_end(&mut compressed)
             .map_err(|e| e.to_string())?;
 
-        const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
         let mut decompressed = Vec::new();
         ZlibDecoder::new(compressed.as_slice())
             .take(MAX_INDEX_BYTES)
@@ -82,6 +104,9 @@ impl RpaArchive {
         let Value::Dict(index) = value else {
             return Err("индекс RPA имеет неожиданный формат".into());
         };
+        if index.len() > MAX_ENTRIES {
+            return Err("RPA: слишком много записей в индексе".into());
+        }
 
         let mut entries = BTreeMap::new();
         for (name, data) in index {
@@ -109,7 +134,9 @@ impl RpaArchive {
                 };
                 let offset = key.map_or(offset, |key| offset ^ key);
                 let length = key.map_or(length, |key| length ^ key);
-                entry.size += length;
+                // Явное насыщение: в release-профиле переполнение
+                // молча обёрнулось бы в мусор.
+                entry.size = entry.size.saturating_add(length);
                 entry.parts.push(RpaPart {
                     offset,
                     length,
@@ -376,6 +403,16 @@ mod tests {
         let path = tmp.path().join("no-newline.rpa");
         // Строка без \n длиннее лимита: read_line не должен тянуть её всю.
         fs::write(&path, vec![0x78u8; 8192]).unwrap();
+        assert!(RpaArchive::open(&path).is_err());
+    }
+
+    #[test]
+    fn rejects_offset_beyond_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("evil.rpa");
+        // Смещение индекса за пределами файла: заголовок недоверенный,
+        // open должен отказать, а не читать остаток файла.
+        fs::write(&path, b"RPA-2.0 ffffffffffffffff\npayload").unwrap();
         assert!(RpaArchive::open(&path).is_err());
     }
 }

@@ -23,7 +23,6 @@
     onrunRename,
     onrunNewFolder,
     onrunDelete,
-    onconfirmOpen,
   }: {
     dialog: Dialog;
     busy: boolean;
@@ -45,7 +44,6 @@
     onrunRename: () => void;
     onrunNewFolder: () => void;
     onrunDelete: () => void;
-    onconfirmOpen: () => void;
   } = $props();
 
   let passwordInput = $state<HTMLInputElement | null>(null);
@@ -219,17 +217,6 @@
           onclick={onrunNewFolder}
         >
           {$t("save")}
-        </button>
-        <button type="button" onclick={onclose}>{$t("cancel")}</button>
-      </div>
-    {:else if dialog.kind === "confirmOpen"}
-      <h3>{$t("confirmOpenTitle")}</h3>
-      <p>
-        {$t("confirmOpenHint")} <strong>{dialog.entry.name}</strong>
-      </p>
-      <div class="actions">
-        <button type="button" class="primary" onclick={onconfirmOpen}>
-          {$t("open")}
         </button>
         <button type="button" onclick={onclose}>{$t("cancel")}</button>
       </div>

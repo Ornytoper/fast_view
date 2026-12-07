@@ -194,7 +194,7 @@ fn handle_client(mut stream: TcpStream, tokens: &Arc<Mutex<TokenStore>>) -> std:
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
-    debug_log(&format!("media {method} {target}"));
+    debug_log(&format!("media {method} {}", mask_token(&target)));
 
     let mut headers = String::new();
     loop {
@@ -307,6 +307,19 @@ fn respond(stream: &mut TcpStream, status: u16, reason: &str, body: &[u8]) -> st
     stream.flush()
 }
 
+/// Токен в пути `/media/<token>/...` — короткоживущий доступ к файлу:
+/// в отладочный лог пишем путь без токена, чтобы он не просочился
+/// в файл журнала.
+fn mask_token(target: &str) -> String {
+    match target.split_once("/media/") {
+        Some((prefix, rest)) => {
+            let tail = rest.find('/').map(|index| &rest[index..]).unwrap_or("");
+            format!("{prefix}/media{tail}")
+        }
+        None => target.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +423,13 @@ mod tests {
         let a = server.url_for(Path::new("/tmp/a.mp4"));
         let b = server.url_for(Path::new("/tmp/b.mp4"));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn mask_token_hides_credential() {
+        assert_eq!(mask_token("/media/abc123/video.mp4"), "/media/video.mp4");
+        assert_eq!(mask_token("/media/abc123"), "/media");
+        assert_eq!(mask_token("/other"), "/other");
     }
 
     #[test]

@@ -143,7 +143,10 @@ const stub = `
       if (cmd === "get_settings") { const s = localStorage.getItem("fvSettings"); return s ? JSON.parse(s) : { sortKey: "name", sortDesc: false, showHidden: false, locale: "", iconSize: 20, lastExtractDir: "", hoverAutoplay: true }; }
       if (cmd === "set_settings") { localStorage.setItem("fvSettings", JSON.stringify(args.settings)); return null; }
       if (cmd === "open_external") {
-        if (args.path.endsWith(".sh") && !args.confirmed) throw "executable-open-needs-confirmation";
+        // Подтверждение запуска исполняемых файлов показывает бэкенд
+        // нативным диалогом — вебвью его не видит; заглушка имитирует
+        // согласие пользователя.
+        if (args.path.endsWith(".sh")) window.__nativeConfirm = args.path;
         window.__opened = args.path;
         return null;
       }

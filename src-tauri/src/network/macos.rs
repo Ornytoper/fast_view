@@ -18,6 +18,7 @@ use super::process;
 use super::types::{
     DiscoveredService, MountHandle, MountOptions, NetworkCredentials, NetworkShare,
 };
+use super::uri::{percent_encode_component, redact_url_userinfo};
 
 const BROWSE_TIMEOUT: Duration = Duration::from_secs(3);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -85,7 +86,8 @@ impl NetworkBackend for MacosBackend {
                     return Err(if stderr.is_empty() {
                         "монтирование завершилось с ошибкой".into()
                     } else {
-                        stderr
+                        // Утилита могла эхо-нуть URL монтирования с паролем.
+                        redact_stderr(&stderr, &creds)
                     });
                 }
                 Ok(handle(url, dir))
@@ -149,7 +151,8 @@ impl NetworkBackend for MacosBackend {
             return Err(if stderr.is_empty() {
                 "smbutil view failed".into()
             } else {
-                format!("smbutil: {stderr}")
+                // smbutil мог эхо-нуть целевой URL с учётными данными.
+                format!("smbutil: {}", redact_stderr(&stderr, creds))
             });
         }
 
@@ -245,23 +248,29 @@ fn share_url(host: &str, name: &str) -> String {
 /// Без пользователя — гостевой вход `GUEST:@`, как его делает Finder:
 /// mount_smbfs без имени пробует логин пользователя macOS и падает
 /// на гостевых шарах.
+///
+/// Компоненты (домен/логин/пароль) percent-кодируются: сырые `@ / : ;`
+/// иначе перестроили бы authority, и подключение ушло бы на чужой хост
+/// с кредами пользователя. Разделители `;`, `:` и `@` остаются
+/// структурными. mount_smbfs/smbutil парсят URL и декодируют
+/// percent-encoding (пароль в URL — известный компромисс, ADR §7).
 fn auth_prefix(creds: &NetworkCredentials) -> String {
     let Some(user) = creds.username.as_deref().filter(|user| !user.is_empty()) else {
         return "GUEST:@".into();
     };
     let mut prefix = String::new();
     if let Some(domain) = creds.domain.as_deref().filter(|domain| !domain.is_empty()) {
-        prefix.push_str(domain);
+        prefix.push_str(&percent_encode_component(domain));
         prefix.push(';');
     }
-    prefix.push_str(user);
+    prefix.push_str(&percent_encode_component(user));
     if let Some(password) = creds
         .password
         .as_deref()
         .filter(|password| !password.is_empty())
     {
         prefix.push(':');
-        prefix.push_str(password);
+        prefix.push_str(&percent_encode_component(password));
     }
     prefix.push('@');
     prefix
@@ -360,7 +369,9 @@ fn webdav_mount_plan(
     let path = url.path();
 
     // https://user:password@host/path — иначе mount_webdav запрашивает
-    // пароль через /dev/tty и висит.
+    // пароль через /dev/tty и висит. Компоненты userinfo percent-кодируются:
+    // сырые `@ / :` в пароле иначе перестроили бы authority URL.
+    // mount_webdav парсит URL и декодирует percent-encoding.
     let mut target = format!("{scheme}://");
     let user = creds.username.as_deref().filter(|user| !user.is_empty());
     let password = creds
@@ -368,10 +379,10 @@ fn webdav_mount_plan(
         .as_deref()
         .filter(|password| !password.is_empty());
     if let Some(user) = user {
-        target.push_str(user);
+        target.push_str(&percent_encode_component(user));
         if let Some(password) = password {
             target.push(':');
-            target.push_str(password);
+            target.push_str(&percent_encode_component(password));
         }
         target.push('@');
     }
@@ -481,6 +492,22 @@ fn hash(value: &str) -> String {
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
+}
+
+/// Убирает секреты из stderr системных утилит: mount_smbfs/smbutil могут
+/// эхо-нуть URL с учётными данными, а stderr уходит прямо в UI. По образцу
+/// gvfs::redact_stderr (замена пароля) плюс userinfo в URL
+/// (`//user:pass@host` → `//***@host`).
+fn redact_stderr(text: &str, creds: &NetworkCredentials) -> String {
+    let mut out = text.to_string();
+    if let Some(password) = creds
+        .password
+        .as_deref()
+        .filter(|password| !password.is_empty())
+    {
+        out = out.replace(password, "***");
+    }
+    redact_url_userinfo(&out)
 }
 
 /// Системные утилиты лежат в /usr/bin и /sbin: GUI-приложение не всегда

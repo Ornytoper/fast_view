@@ -40,8 +40,8 @@ export const videoPoster = (path: string) =>
   invoke<string | null>("video_poster", { path });
 export const hexPreview = (path: string) =>
   invoke<PreviewPayload>("hex_preview", { path });
-export const openExternal = (path: string, confirmed = false) =>
-  invoke<void>("open_external", { path, confirmed });
+export const openExternal = (path: string) =>
+  invoke<void>("open_external", { path });
 export const getSettings = () => invoke<Settings>("get_settings");
 export const setSettings = (settings: Settings) =>
   invoke<void>("set_settings", { settings });

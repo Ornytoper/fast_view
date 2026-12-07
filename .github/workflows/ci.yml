@@ -50,5 +50,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+      # Аудит зависимостей: новые advisories роняют пайплайн, пока не
+      # обновим Cargo.lock или не оформим осознанное исключение.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
       - run: npm run build
       - run: npm run tauri build -- --no-bundle

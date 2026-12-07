@@ -8,7 +8,7 @@ use super::backend::NetworkBackend;
 use super::types::{
     DiscoveredService, MountHandle, MountOptions, NetworkCredentials, NetworkShare,
 };
-use super::uri::{gvfs_base, possible_mount_points};
+use super::uri::{gvfs_base, percent_encode_component, possible_mount_points};
 
 /// Монтирование не должно висеть вечно: если gvfs просит пароль
 /// интерактивно (D-Bus-диалог), gio может заблокироваться навсегда.
@@ -19,6 +19,9 @@ const BROWSE_TIMEOUT: Duration = Duration::from_secs(20);
 const MOUNT_POINT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Обнаружение через GVfs: список узлов и их target-uri.
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Отключение тоже не должно висеть вечно: зависший gio вешает команду
+/// отключения и очистку whitelist.
+const UNMOUNT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Больше узлов в списке «доступно в сети» не показываем.
 const MAX_DISCOVERED: usize = 64;
 
@@ -76,18 +79,19 @@ impl NetworkBackend for GvfsBackend {
     }
 
     fn unmount(&self, handle: &MountHandle) -> Result<(), String> {
-        let output = Command::new("gio")
-            .args(["mount", "-u", handle.mount_point.to_string_lossy().as_ref()])
-            .stdin(Stdio::null())
-            .output()
+        // Пропускаем через тот же механизм с таймаутом, что и монтирование:
+        // зависший gio не должен вешать отключение и очистку whitelist.
+        let mut cmd = Command::new("gio");
+        cmd.args(["mount", "-u"])
+            .arg(handle.mount_point.to_string_lossy().as_ref());
+        let output = run_gio_plain(&mut cmd, UNMOUNT_TIMEOUT)
             .map_err(|e| format!("gio unmount failed: {e}"))?;
 
         if !output.status.success() {
             // Пробуем размонтировать по URL, если по пути не получилось.
-            let output2 = Command::new("gio")
-                .args(["mount", "-u", handle.url.as_str()])
-                .stdin(Stdio::null())
-                .output()
+            let mut fallback = Command::new("gio");
+            fallback.args(["mount", "-u"]).arg(handle.url.as_str());
+            let output2 = run_gio_plain(&mut fallback, UNMOUNT_TIMEOUT)
                 .map_err(|e| format!("gio unmount failed: {e}"))?;
             if !output2.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -130,6 +134,7 @@ impl NetworkBackend for GvfsBackend {
             Ok(output) if output.status.success() => output,
             Ok(output) => {
                 let stderr = redact_stderr(String::from_utf8_lossy(&output.stderr).trim(), creds);
+                unmount_root_best_effort(&server);
                 return Err(mount_error.unwrap_or_else(|| {
                     if stderr.is_empty() {
                         "gio list failed".into()
@@ -139,9 +144,15 @@ impl NetworkBackend for GvfsBackend {
                 }));
             }
             Err(error) => {
+                unmount_root_best_effort(&server);
                 return Err(mount_error.unwrap_or(error));
             }
         };
+
+        // Корневой маунт нужен только на время браузинга: снимаем его
+        // best-effort, иначе gvfs держит его до конца сессии. Ошибку
+        // игнорируем — список шар уже получен.
+        unmount_root_best_effort(&server);
 
         let text = String::from_utf8_lossy(&output.stdout);
         let shares = text
@@ -320,6 +331,11 @@ fn percent_decode(value: &str) -> String {
 /// Встраивает username/domain в URL без пароля.
 /// GVfs ожидает незакодированный разделитель `;` между доменом и пользователем,
 /// поэтому собираем строку вручную, а не через `url::Url::set_username`.
+/// Компоненты percent-кодируются (всё, кроме unreserved): сырые `@ / ; : # % ?`
+/// иначе перестроили бы authority, и gio подключился бы к чужому хосту с
+/// кредами пользователя. gio/GIO разбирает URI по RFC 3986 и декодирует
+/// userinfo, поэтому `;` остаётся структурным разделителем, а закодированный
+/// `;` внутри домена декодируется обратно.
 fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
     let scheme = url.scheme();
     let host = url.host_str().unwrap_or("unknown");
@@ -332,12 +348,24 @@ fn build_mount_url(url: &Url, creds: &NetworkCredentials) -> String {
     let path = url.path();
 
     let auth = match (domain, user) {
-        (Some(domain), Some(user)) => format!("{domain};{user}@"),
-        (None, Some(user)) => format!("{user}@"),
+        (Some(domain), Some(user)) => format!(
+            "{};{}@",
+            percent_encode_component(domain),
+            percent_encode_component(user)
+        ),
+        (None, Some(user)) => format!("{}@", percent_encode_component(user)),
         _ => String::new(),
     };
 
     format!("{scheme}://{auth}{host}{port}{path}")
+}
+
+/// Снимает корневой маунт сервера после браузинга best-effort: ошибка
+/// намеренно игнорируется, чтобы очистка не ломала уже полученный список.
+fn unmount_root_best_effort(server: &Url) {
+    let mut cmd = Command::new("gio");
+    cmd.args(["mount", "-u"]).arg(server.as_str());
+    let _ = run_gio_plain(&mut cmd, BROWSE_TIMEOUT);
 }
 
 /// Запускает gio-команду с таймаутом, не читая stdin и не отнимая stdout:
@@ -556,14 +584,36 @@ fn find_mount_point(
     Err("mount point not found".into())
 }
 
-/// Резервный поиск по каталогу gvfs: имя каталога содержит host.
+/// Резервный поиск по каталогу gvfs: точное совпадение хоста в имени
+/// gvfs-маунта. `contains` здесь недопустим: подстрока хоста («file»)
+/// сматчилась бы на чужой маунт («fileserver…»), и в whitelist попал бы
+/// каталог чужого ресурса.
 fn find_mount_point_by_host(host: &str) -> Option<PathBuf> {
     let entries = std::fs::read_dir(gvfs_base()).ok()?;
     entries.flatten().map(|entry| entry.path()).find(|path| {
         path.file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains(host))
+            .is_some_and(|name| gvfs_host_matches(name, host))
     })
+}
+
+/// Проверяет, что в имени gvfs-маунта (`type:key=value,key=value`, ключи
+/// отсортированы — см. `uri::gvfs_mount_name`) ключ `server=` (smb) или
+/// `host=` (остальные бэкенды) точно равен хосту, а не содержит его как
+/// подстроку. Значения percent-экранированы, поэтому сравниваем и как есть,
+/// и декодированными; регистр хоста не важен.
+fn gvfs_host_matches(name: &str, host: &str) -> bool {
+    let Some((_, keys)) = name.split_once(':') else {
+        return false;
+    };
+    keys.split(',')
+        .filter_map(|pair| {
+            pair.strip_prefix("server=")
+                .or_else(|| pair.strip_prefix("host="))
+        })
+        .any(|value| {
+            value.eq_ignore_ascii_case(host) || percent_decode(value).eq_ignore_ascii_case(host)
+        })
 }
 
 fn mount_id(url: &Url) -> String {
@@ -595,6 +645,70 @@ mod tests {
         let url = Url::parse("smb://server:1445/share").unwrap();
         let built = build_mount_url(&url, &NetworkCredentials::default());
         assert_eq!(built, "smb://server:1445/share");
+    }
+
+    #[test]
+    fn mount_url_percent_encodes_auth_components() {
+        // Сырые `@ / ;` в логине/домене не должны перестраивать authority:
+        // компонент кодируется, структурный `;` между доменом и user — нет.
+        let url = Url::parse("smb://server/share").unwrap();
+        let creds = NetworkCredentials {
+            username: Some("u@ser name".into()),
+            domain: Some("do/main".into()),
+            password: None,
+        };
+        let built = build_mount_url(&url, &creds);
+        assert_eq!(built, "smb://do%2Fmain;u%40ser%20name@server/share");
+    }
+
+    #[test]
+    fn mount_url_percent_encodes_percent_sign() {
+        let url = Url::parse("smb://server/share").unwrap();
+        let creds = NetworkCredentials {
+            username: Some("50%".into()),
+            domain: None,
+            password: None,
+        };
+        let built = build_mount_url(&url, &creds);
+        assert_eq!(built, "smb://50%25@server/share");
+    }
+
+    #[test]
+    fn mount_point_host_match_is_exact_not_substring() {
+        // Точное совпадение по ключу `server=`/`host=`, а не `contains`:
+        // подстрока хоста не должна матчиться на чужой маунт.
+        assert!(gvfs_host_matches(
+            "smb-share:server=fileserver,share=docs",
+            "fileserver"
+        ));
+        assert!(
+            !gvfs_host_matches("smb-share:server=fileserver,share=docs", "file"),
+            "подстрока хоста «file» не должна матчиться"
+        );
+        // Ключи gvfs-имени отсортированы: `server=` может идти не первым.
+        assert!(gvfs_host_matches(
+            "smb-share:domain=WORK,port=445,server=fileserver,share=docs",
+            "fileserver"
+        ));
+        // Другие бэкенды GVfs используют ключ `host=`.
+        assert!(gvfs_host_matches("dav:host=web,ssl=false", "web"));
+        assert!(!gvfs_host_matches("dav:host=web,ssl=false", "we"));
+        // Регистр хоста не важен; percent-экранированные значения декодируются.
+        assert!(gvfs_host_matches(
+            "smb-share:server=FILESERVER,share=docs",
+            "fileserver"
+        ));
+        assert!(gvfs_host_matches(
+            "smb-share:server=fe80%3A%3A1,share=docs",
+            "fe80::1"
+        ));
+        // Чужой хост и мусорные имена не матчатся.
+        assert!(!gvfs_host_matches(
+            "smb-share:server=other,share=docs",
+            "fileserver"
+        ));
+        assert!(!gvfs_host_matches("smb-share", "fileserver"));
+        assert!(!gvfs_host_matches("no-colon-here fileserver", "fileserver"));
     }
 
     #[test]

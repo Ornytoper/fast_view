@@ -182,10 +182,38 @@ fn evict_thumbs(directory: &Path, limit: u64) {
 }
 
 fn disk_key(key: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut hasher);
-    format!("{:016x}.png", hasher.finish())
+    // SHA-256, а не DefaultHasher: ключ строится из управляемых атакующим
+    // имён файлов и mtime, а 64-битные хэши коллидируют за ~2^32 попыток
+    // (подмена миниатюры чужого файла).
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key.as_bytes());
+    format!("{:x}.png", digest)
+}
+
+/// Случайное расширение временного файла: непредсказуемое, чтобы заранее
+/// занятый симлинком путь не затирал чужой файл.
+fn tmp_extension() -> String {
+    let mut random = [0u8; 8];
+    getrandom::getrandom(&mut random).ok();
+    format!(
+        "png.tmp-{}-{}",
+        std::process::id(),
+        random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    )
+}
+
+/// Запись с O_EXCL: не следуют по симлинку, на существующем пути падают.
+fn write_exclusive(path: &Path, data: &[u8]) -> bool {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(data))
+        .is_ok()
 }
 
 /// Миниатюра с кэшем в памяти и на диске. Декодирование — самая дорогая
@@ -222,14 +250,10 @@ fn thumbnail_cached(
     let data = thumbnail(canonical, size, search_root.as_deref())?;
     if std::fs::create_dir_all(&directory).is_ok() {
         // Пишем во временный файл и переименовываем: параллельный читатель
-        // не увидит недописанный PNG.
-        let nanos = std::time::SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let temporary = file.with_extension(format!("png.tmp-{}-{nanos}", std::process::id()));
-        if std::fs::write(&temporary, &data).is_ok() && std::fs::rename(&temporary, &file).is_err()
-        {
+        // не увидит недописанный PNG. Имя случайное и O_EXCL: предсказуемое
+        // имя (pid+время) можно заранее занять симлинком в каталоге кэша.
+        let temporary = file.with_extension(tmp_extension());
+        if write_exclusive(&temporary, &data) && std::fs::rename(&temporary, &file).is_err() {
             let _ = std::fs::remove_file(&temporary);
         }
         static WRITES: AtomicU64 = AtomicU64::new(0);
@@ -287,7 +311,6 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                 .header(header::CONTENT_TYPE, "image/png")
                 .header(header::CACHE_CONTROL, "private, max-age=300")
                 .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                 .body(data)
                 .unwrap(),
             None => plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, "no thumbnail"),
@@ -327,7 +350,6 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
                     .status(StatusCode::PARTIAL_CONTENT)
                     .header(header::CONTENT_TYPE, &mime)
                     .header(header::ACCEPT_RANGES, "bytes")
-                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .header(
                         header::CONTENT_RANGE,
                         format!("bytes {start}-{end}/{}", meta.len()),
@@ -354,13 +376,12 @@ fn file_response(mime: String, data: Vec<u8>) -> Response<Vec<u8>> {
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime.clone())
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     apply_content_policy(builder, &mime).body(data).unwrap()
 }
 
-/// Активные типы (текст, SVG, HTML) получают CSP, чтобы внедрённый в
+/// Активные типы (текст, SVG, HTML, XHTML) получают CSP, чтобы внедрённый в
 /// содержимое сценарий не выполнялся; остальные ответы — без CSP.
 fn apply_content_policy(
     builder: tauri::http::response::Builder,
@@ -368,7 +389,10 @@ fn apply_content_policy(
 ) -> tauri::http::response::Builder {
     if mime == "text/html" {
         builder.header(header::CONTENT_SECURITY_POLICY, HTML_CSP)
-    } else if mime.starts_with("text/") || mime == "image/svg+xml" {
+    } else if mime.starts_with("text/")
+        || mime == "image/svg+xml"
+        || mime == "application/xhtml+xml"
+    {
         builder.header(header::CONTENT_SECURITY_POLICY, CONTENT_CSP)
     } else {
         builder

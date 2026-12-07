@@ -18,3 +18,7 @@ vite.config.ts.timestamp-*
 /.cargo-home/
 
 tests/ui/.site/
+
+/.npm-cache/
+/.playwright-browsers/
+/tests/ui/.site/

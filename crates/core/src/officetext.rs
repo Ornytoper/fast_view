@@ -12,6 +12,15 @@ use std::{io::Read, path::Path};
 /// Ограничение на объём извлечённого текста: превью не должно съедать память.
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
+/// Потолок входного размера RTF: файл читается в память целиком, а
+/// превью не должно съедать сотни мегабайт.
+const MAX_RTF_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Потолок числа слайдов pptx: каждый слайд переоткрывает zip-архив,
+/// поэтому «архив» с сотнями тысяч слайдов не должен порождать
+/// столько же открытий (I/O-усиление).
+const MAX_PPTX_SLIDES: usize = 2000;
+
 /// Извлекает текст из офисного документа. Возвращает текст и признак,
 /// что он был обрезан лимитом.
 pub fn extract_office_text(path: &Path, ext: &str) -> Result<(String, bool), String> {
@@ -247,6 +256,9 @@ fn extract_pptx(path: &Path) -> Result<(String, bool), String> {
 
     let mut out = String::new();
     for (index, (_, name)) in slides.iter().enumerate() {
+        if index >= MAX_PPTX_SLIDES {
+            break;
+        }
         if index > 0 {
             out.push_str("\n\n");
         }
@@ -277,6 +289,12 @@ fn ok_or_empty(text: String) -> Result<(String, bool), String> {
 /// Мини-парсер RTF: текст, абзацы, табы, unicode-символы. Служебные
 /// группы (шрифты, стили, картинки, колонтитулы) пропускаются.
 pub fn extract_rtf(path: &Path) -> Result<(String, bool), String> {
+    // Размер проверяем через metadata до чтения: fs::read тащит в память
+    // весь файл, даже когда он в разы больше разумного для превью.
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_RTF_INPUT_BYTES {
+        return Err("RTF-файл слишком большой для извлечения текста".into());
+    }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if !bytes.starts_with(b"{\\rtf") {
         return Err("это не RTF-файл".into());
@@ -387,7 +405,11 @@ pub fn extract_rtf(path: &Path) -> Result<(String, bool), String> {
                     }
                 } else if param.is_none() && skip_until.is_none() {
                     // \{ \} \\ — экранированные символы выводятся как есть.
-                    out.push(rest[1] as char);
+                    // Одиночный бэкслэш в конце файла: rest длиной 1,
+                    // rest[1] паниковал бы.
+                    if let Some(&b) = rest.get(1) {
+                        out.push(b as char);
+                    }
                 }
             }
             _ => {
@@ -472,12 +494,13 @@ fn parse_control(bytes: &[u8]) -> (Option<&str>, Option<i32>, usize) {
             if end >= bytes.len() {
                 return (Some(word), None, end);
             }
-            // Параметр может следовать за словом.
+            // Параметр может следовать за словом. Дефис может оказаться
+            // последним байтом файла — за границу среза не читаем.
             let mut cursor = end;
-            if bytes[cursor] == b'-' {
+            if cursor < bytes.len() && bytes[cursor] == b'-' {
                 cursor += 1;
             }
-            if bytes[cursor].is_ascii_digit() {
+            if cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                 while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
                     cursor += 1;
                 }
@@ -693,6 +716,43 @@ mod tests {
         let (text, _) = extract_rtf(&path).unwrap();
         // \{ \} \\ — это скобки и бэкслеш в тексте.
         assert!(text.contains("{b}c"), "{text:?}");
+    }
+
+    #[test]
+    fn rtf_trailing_backslash_does_not_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("doc.rtf");
+        // Файл обрывается на одиночном бэкслеше: раньше rest[1]
+        // паниковал бы (panic="abort" ронял бы весь процесс).
+        std::fs::write(&path, "{\\rtf1 abc\\").unwrap();
+
+        let (text, _) = extract_rtf(&path).unwrap();
+        assert!(text.contains("abc"), "{text:?}");
+    }
+
+    #[test]
+    fn rtf_dash_at_eof_does_not_panic() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("doc.rtf");
+        // Дефис — последний байт файла: parse_control читал бы
+        // bytes[cursor] за границей среза.
+        for rtf in [r"{\rtf1\par-", r"{\rtf1\u-"] {
+            std::fs::write(&path, rtf).unwrap();
+            // Паника здесь уронила бы тест; Ok/Err допустимы оба.
+            let _ = extract_rtf(&path);
+        }
+    }
+
+    #[test]
+    fn rtf_oversize_input_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.rtf");
+        // Разреженный файл: metadata сообщает большой размер, а данные
+        // не записаны — лимит должен сработать до чтения.
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_RTF_INPUT_BYTES + 1).unwrap();
+
+        assert!(extract_rtf(&path).is_err());
     }
 
     #[test]

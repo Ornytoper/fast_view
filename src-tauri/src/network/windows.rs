@@ -33,6 +33,15 @@ use super::types::{
 
 const NET_VIEW_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// Сколько раз буфер перечисления может не хватать при ERROR_MORE_DATA;
+/// после этого останавливаемся с тем, что собрали (деградация вместо
+/// бесконечного цикла на одном и том же буфере).
+const MAX_BUFFER_GROWS: u32 = 3;
+
+/// Потолок буфера перечисления: провайдер, требующий слишком большого
+/// размера, не должен получать неограниченную память.
+const MAX_ENUM_BUFFER: usize = 64 * 1024 * 1024;
+
 /// Выданные нами подключения: при отключении трогаем только их, чтобы не
 /// рвать сессии, созданные пользователем вне fastview.
 #[derive(Default)]
@@ -294,6 +303,8 @@ fn enumerate_shares(host: &str) -> Result<Vec<String>, String> {
     // Выравнивание под указатели: WNetEnumResourceW возвращает структуры
     // NETRESOURCEW прямо в этот буфер.
     let mut buffer = vec![0u64; 2048];
+    // Сколько раз буфер ещё может не хватить: см. MAX_BUFFER_GROWS.
+    let mut grows = 0;
 
     loop {
         let mut count: u32 = u32::MAX;
@@ -331,6 +342,20 @@ fn enumerate_shares(host: &str) -> Result<Vec<String>, String> {
         if result == NO_ERROR {
             break;
         }
+
+        // ERROR_MORE_DATA: буфера не хватило на все записи, и повтор цикла
+        // на том же буфере крутился бы вечно. Увеличиваем буфер по
+        // возвращённому размеру (с запасом и потолком) и продолжаем
+        // перечисление — оно курсоровое, позиции не теряются.
+        if grows >= MAX_BUFFER_GROWS {
+            break; // Деградация: список шар может быть неполным.
+        }
+        grows += 1;
+        let required = (size as usize).min(MAX_ENUM_BUFFER);
+        let next = (required * 2)
+            .max(buffer.len() * std::mem::size_of::<u64>() * 2)
+            .min(MAX_ENUM_BUFFER);
+        buffer = vec![0u64; next.div_ceil(std::mem::size_of::<u64>())];
     }
 
     unsafe { WNetCloseEnum(handle) };

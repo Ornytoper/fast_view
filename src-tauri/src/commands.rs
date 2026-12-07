@@ -64,10 +64,19 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     let last_dir = Settings::load().last_dir;
     let home = dirs::home_dir();
 
+    // Жестом ОС считается аргумент командной строки и `FASTVIEW_DIR` — их
+    // задаёт не вебвью. `lastDir` пишет вебвью в настройки, поэтому из него
+    // whitelist не расширяем (ADR 0002, §1): папка всё равно откроется как
+    // текущая, и её поддерево доступно превью через `is_in_current`.
+    let gesture = request.as_ref().and_then(|request| request.dir()).is_some()
+        || fastview_dir.as_ref().is_some_and(|path| path.is_dir());
     let dir = choose_initial_dir(request.as_ref(), fastview_dir, Some(last_dir), home)
         .ok_or_else(|| "cannot determine initial directory".to_string())?;
-    crate::debug_log(&format!("bootstrap dir={}", dir.display()));
-    let dir = state.allow(&dir);
+    crate::debug_log(&format!(
+        "bootstrap dir={} gesture={gesture}",
+        dir.display()
+    ));
+    let dir = if gesture { state.allow(&dir) } else { dir };
 
     Ok(Bootstrap {
         dir: dir.to_string_lossy().into_owned(),
@@ -816,6 +825,31 @@ fn sanitize_name(name: &str) -> Result<String, String> {
     {
         return Err("недопустимое имя".into());
     }
+    #[cfg(target_os = "windows")]
+    {
+        // Windows: двоеточие — альтернативный поток (NTFS ADS); зарезервированные
+        // имена (CON, NUL, COM1–COM9, LPT1–LPT9…) не создаются как файлы
+        // вообще — и с расширением, и без.
+        if trimmed.contains(':') {
+            return Err("недопустимое имя".into());
+        }
+        let stem = trimmed
+            .split('.')
+            .next()
+            .unwrap_or(trimmed)
+            .to_ascii_uppercase();
+        let is_device = (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0';
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || is_device
+        {
+            return Err("недопустимое имя".into());
+        }
+    }
     Ok(trimmed.to_string())
 }
 
@@ -895,6 +929,14 @@ pub fn allow_dialog_dir(state: State<'_, AppState>, path: String) -> Result<Stri
         return Err("выбранный путь не является папкой".into());
     }
     state.allow(&canonical);
+    // Сохраняем в зашифрованный блоб, чтобы папка восстановилась при
+    // следующем запуске (bootstrap). Сбой записи не ломает сессию: список —
+    // подсказка, а не обязательное условие.
+    let mut settings = Settings::load();
+    settings.add_extract_dir(&canonical.to_string_lossy());
+    if let Err(error) = settings.save() {
+        crate::debug_log(&format!("extract dirs not saved: {error}"));
+    }
     Ok(canonical.to_string_lossy().into_owned())
 }
 
@@ -1001,6 +1043,15 @@ pub fn paste_paths(
 
     for raw in paths {
         let source = allowed_path(&state, Path::new(&raw))?;
+        // Перемещение — разрушающая операция: источник обязан быть внутри
+        // папки, показанной на экране (то же правило, что у удаления).
+        // Копирование только читает — достаточно членства в whitelist.
+        if cut && !state.is_in_current(&source) {
+            return Err(format!(
+                "{}: можно перемещать только внутри открытой папки",
+                source.display()
+            ));
+        }
         if source.is_dir() && dest.starts_with(&source) {
             return Err("нельзя вложить папку в саму себя".into());
         }
@@ -1140,30 +1191,78 @@ pub fn resolve_path(state: State<'_, AppState>, path: String) -> Result<cli::Ope
     Ok(request)
 }
 
-/// Расширения, которые могут исполниться или подменить открытие:
-/// запускаем только после явного подтверждения пользователя.
+/// Расширения, которые могут исполниться или подменить открытие: запуск
+/// только после явного подтверждения пользователя. Список намеренно широк:
+/// лишнее подтверждение дешевле unintended-запуска.
 const EXECUTABLE_EXTS: &[&str] = &[
-    "desktop", "sh", "appimage", "exe", "bat", "cmd", "msi", "app", "deb", "rpm",
+    "desktop", "sh", "bash", "zsh", "fish", "csh", "ksh", "appimage", "run", "py", "pl", "rb",
+    "exe", "bat", "cmd", "msi", "msc", "scr", "com", "pif", "lnk", "hta", "vbs", "vbe", "jse",
+    "js", "wsf", "wsh", "ps1", "psm1", "cpl", "app", "deb", "rpm",
 ];
+
+/// Файл опасен, если расширение из списка или (unix) у него есть хотя бы
+/// один бит исполнения: системный опенер может запустить скрипт без
+/// расширения.
+fn is_dangerous(canonical: &Path) -> bool {
+    let ext = fastview_core::classify::extension(canonical).unwrap_or_default();
+    if EXECUTABLE_EXTS.contains(&ext.as_str()) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(canonical) {
+            return meta.permissions().mode() & 0o111 != 0;
+        }
+    }
+    false
+}
 
 #[tauri::command]
 pub fn open_external(
+    app: AppHandle,
     state: State<'_, AppState>,
     path: String,
-    confirmed: Option<bool>,
 ) -> Result<(), String> {
     let canonical = Path::new(&path).canonicalize().map_err(|e| e.to_string())?;
     if !state.is_allowed(&canonical) {
         return Err("path outside opened folder".into());
     }
 
-    let ext = fastview_core::classify::extension(&canonical).unwrap_or_default();
-    if EXECUTABLE_EXTS.contains(&ext.as_str()) && !confirmed.unwrap_or(false) {
-        // Фронтенд показывает подтверждение и повторяет вызов с confirmed.
-        return Err("executable-open-needs-confirmation".into());
+    if canonical.is_dir() {
+        return open::that(&canonical).map_err(|e| e.to_string());
+    }
+
+    if is_dangerous(&canonical) {
+        // Подтверждение принадлежит бэкенду: диалог вебвью подделываем
+        // скомпрометированным фронтом, а нативный диалог — жест пользователя
+        // (ADR 0002, §3). Команда возвращает управление сразу, результат
+        // обрабатывает callback.
+        confirm_and_open(app, &canonical);
+        return Ok(());
     }
 
     open::that(&canonical).map_err(|e| e.to_string())
+}
+
+fn confirm_and_open(app: AppHandle, path: &Path) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let path = path.to_path_buf();
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let message =
+        format!("Файл «{name}» может быть исполняемым или запускать команды.\nОткрыть его?");
+    app.dialog()
+        .message(message)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |confirmed| {
+            if confirmed && let Err(error) = open::that(path) {
+                crate::debug_log(&format!("open_external failed: {error}"));
+            }
+        });
 }
 
 /// Текст буфера обмена для вставки в поле ввода из Edit-меню macOS.

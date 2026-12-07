@@ -6,12 +6,27 @@ use zeroize::Zeroize;
 /// Учётные данные для подключения к сетевому ресурсу.
 /// Пароль хранится только в памяти на время одной сессии и затирается
 /// при удалении структуры.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+///
+/// `Serialize` намеренно не выводится: сериализация учётных данных (лог,
+/// ответ команды, дамп состояния) утечёт паролем в UI/журнал.
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkCredentials {
     pub username: Option<String>,
     pub domain: Option<String>,
     pub password: Option<String>,
+}
+
+/// Ручной Debug: пароль заменяется на `Redacted` — случайный `{:?}`
+/// (лог, сообщение паники) не должен утащить секрет.
+impl std::fmt::Debug for NetworkCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkCredentials")
+            .field("username", &self.username)
+            .field("domain", &self.domain)
+            .field("password", &self.password.as_ref().map(|_| "Redacted"))
+            .finish()
+    }
 }
 
 impl Drop for NetworkCredentials {

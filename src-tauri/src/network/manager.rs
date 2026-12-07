@@ -64,18 +64,25 @@ impl NetworkManager {
     }
 
     pub fn unmount(&self, id: &str) -> Result<(), String> {
+        // Сначала берём хендл, не удаляя его: если отмонтирование не удалось,
+        // хендл остаётся в карте — пользователь может повторить, а очистка
+        // whitelist (commands::network_unmount) не удалит запись о ещё
+        // существующем маунте.
         let handle = self
             .mounts
             .lock()
             .unwrap()
-            .remove(id)
+            .get(id)
+            .cloned()
             .ok_or_else(|| "mount not found".to_string())?;
         let backend = self
             .backends
             .iter()
             .find(|b| b.name() == handle.backend)
             .ok_or_else(|| "backend not found".to_string())?;
-        backend.unmount(&handle)
+        backend.unmount(&handle)?;
+        self.mounts.lock().unwrap().remove(id);
+        Ok(())
     }
 
     pub fn get_mount(&self, id: &str) -> Option<MountHandle> {

@@ -115,8 +115,16 @@ pub fn smbutil_shares(text: &str) -> Vec<String> {
             continue;
         }
 
-        let mut is_disk = match type_column {
-            Some(column) if line.len() > column => line[column..]
+        // Байтовый индекс колонки `Type` взят из строки заголовка; в строке
+        // данных с многобайтовым именем (контролируется сервером) он может
+        // попасть внутрь символа. Срез по не-границе паникует (а release
+        // собран с panic="abort"), поэтому при отсутствии границы
+        // откатываемся на разбиение по пробелам.
+        let column =
+            type_column.filter(|column| line.len() > *column && line.is_char_boundary(*column));
+
+        let mut is_disk = match column {
+            Some(column) => line[column..]
                 .trim_start()
                 .to_ascii_lowercase()
                 .starts_with("disk"),
@@ -126,13 +134,15 @@ pub fn smbutil_shares(text: &str) -> Vec<String> {
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("disk")),
         };
 
-        let mut name = match type_column {
-            Some(column) if line.len() > column => line[..column].trim(),
+        let mut name = match column {
+            Some(column) => line[..column].trim(),
             _ => line.split_whitespace().next().unwrap_or(""),
         };
 
         // Имя длиннее колонки сдвигает `Type` вправо. Тогда ищем тип по
-        // тексту строки, а имя берём до него.
+        // тексту строки, а имя берём до него. Индекс из find безопасен без
+        // проверки границы: шаблон `" disk"` состоит из ASCII-байтов, а
+        // многобайтовая UTF-8-последовательность не содержит ASCII-байтов.
         if !is_disk && let Some(index) = line.to_ascii_lowercase().find(" disk") {
             is_disk = true;
             name = line[..index].trim();
@@ -221,5 +231,34 @@ print$                        Disk
     fn smbutil_without_header_falls_back_to_tokens() {
         let text = "public Disk 1 TB\nprivate Pipe\n";
         assert_eq!(smbutil_shares(text), vec!["public"]);
+    }
+
+    #[test]
+    fn smbutil_multibyte_name_shifted_column_does_not_panic() {
+        // `Type` в заголовке начинается с байта 23 (`Share` + 18 пробелов).
+        // Имя из 12 кириллических символов занимает 24 байта, так что
+        // индекс 23 попадает внутрь последнего символа: срез по не-границе
+        // паниковал бы. Ожидаем fallback на split_whitespace.
+        let text = format!(
+            "Share{}Type\n{}\n{}   Disk   1 GB  0 B\n",
+            " ".repeat(18),
+            "-".repeat(40),
+            "ПриветМирМир",
+        );
+        assert_eq!(smbutil_shares(&text), vec!["ПриветМирМир".to_string()]);
+    }
+
+    #[test]
+    fn smbutil_multibyte_name_with_aligned_column_still_parses() {
+        // Граница символа совпадает с колонкой (`Share` + 17 пробелов =
+        // индекс 22; 11 кириллических символов = 22 байта) — срез по
+        // колонке работает как раньше, fallback не нужен.
+        let text = format!(
+            "Share{}Type\n{}\n{}Disk 1 GB\n",
+            " ".repeat(17),
+            "-".repeat(40),
+            "ПриветМирМи",
+        );
+        assert_eq!(smbutil_shares(&text), vec!["ПриветМирМи".to_string()]);
     }
 }
