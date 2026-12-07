@@ -144,7 +144,13 @@ pub fn decode_audio(
 }
 
 fn key_for(path: &Path, search_roots: Option<&[PathBuf]>) -> Option<[u8; 16]> {
-    let system = find_system_json(path, search_roots)?;
+    // Сначала — строгий поиск в пределах разрешённых корней. Если игру
+    // целиком не открывали (запуск сразу из подпапки ассетов), ключа там
+    // нет: служебный фолбэк ищет `System.json` (точное имя) до корня
+    // диска. Это метаданные расшифровки — наружу не отдаются, whitelist
+    // по-прежнему ограничивает отдачу контента вебвью (ADR-0002).
+    let system =
+        find_system_json(path, search_roots).or_else(|| find_system_json_everywhere(path))?;
 
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<[u8; 16]>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -179,6 +185,23 @@ fn find_system_json(path: &Path, search_roots: Option<&[PathBuf]>) -> Option<Pat
         {
             break;
         }
+        for candidate in [
+            ancestor.join("data").join("System.json"),
+            ancestor.join("www").join("data").join("System.json"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Служебный фолбэк: `System.json` у предков до корня ФС (точное имя).
+/// Расшифровка невозможна без ключа игры, а запуск из подпапки —
+/// нормальный сценарий; содержимое файла наружу не отдаётся.
+fn find_system_json_everywhere(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors().skip(1) {
         for candidate in [
             ancestor.join("data").join("System.json"),
             ancestor.join("www").join("data").join("System.json"),
