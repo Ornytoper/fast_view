@@ -85,28 +85,28 @@ fn setup_macos_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
             "edit-cut",
             "Cut",
             true,
-            Some("Cmd+X".parse()?),
+            Some("Cmd+X"),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-copy",
             "Copy",
             true,
-            Some("Cmd+C".parse()?),
+            Some("Cmd+C"),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-paste",
             "Paste",
             true,
-            Some("Cmd+V".parse()?),
+            Some("Cmd+V"),
         )?)
         .item(&MenuItem::with_id(
             app,
             "edit-select-all",
             "Select All",
             true,
-            Some("Cmd+A".parse()?),
+            Some("Cmd+A"),
         )?)
         .build()?;
 
