@@ -7,6 +7,7 @@ mod network;
 mod office;
 mod protocol;
 mod range;
+mod rpgm;
 mod settings;
 mod state;
 mod video_proxy;
