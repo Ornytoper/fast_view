@@ -363,9 +363,9 @@ async fn finish_media(
         // дальше играет расшифрованный .ogg/.m4a (нативно или через MP3-прокси).
         let source_path = source.to_path_buf();
         let cache_dir = state.cache_dir().to_path_buf();
-        let search_root = state.deepest_allowed_ancestor(source);
+        let search_roots = state.allowed_ancestors(source);
         let decrypted = tauri::async_runtime::spawn_blocking(move || {
-            crate::rpgm::ensure_audio(&source_path, &cache_dir, search_root.as_deref())
+            crate::rpgm::ensure_audio(&source_path, &cache_dir, Some(&search_roots))
         })
         .await
         .map_err(|e| e.to_string())?;

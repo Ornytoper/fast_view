@@ -20,13 +20,13 @@ const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub fn ensure_audio(
     source: &Path,
     cache_dir: &Path,
-    search_root: Option<&Path>,
+    search_roots: Option<&[PathBuf]>,
 ) -> Result<Option<PathBuf>, String> {
     if !rpgmvp::is_encrypted_audio(source) {
         return Ok(None);
     }
 
-    let (content, kind, _) = rpgmvp::decode_audio(source, search_root)?;
+    let (content, kind, _) = rpgmvp::decode_audio(source, search_roots)?;
 
     let dir = cache_dir.join("rpgm");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -117,7 +117,7 @@ mod tests {
         };
         fs::write(&source, encode(&ogg, &rpgmvp::default_key())).unwrap();
 
-        let decrypted = ensure_audio(&source, tmp.path(), Some(&game))
+        let decrypted = ensure_audio(&source, tmp.path(), Some(std::slice::from_ref(&game)))
             .unwrap()
             .expect("расшифрованный файл");
 
@@ -125,7 +125,7 @@ mod tests {
         assert_eq!(fs::read(&decrypted).unwrap(), ogg);
 
         // Повтор — из кэша (тот же путь).
-        let again = ensure_audio(&source, tmp.path(), Some(&game))
+        let again = ensure_audio(&source, tmp.path(), Some(std::slice::from_ref(&game)))
             .unwrap()
             .unwrap();
         assert_eq!(decrypted, again);

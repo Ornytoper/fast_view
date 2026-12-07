@@ -69,11 +69,13 @@ pub fn default_key() -> [u8; 16] {
 
 /// Возвращает расшифрованное содержимое и его формат.
 ///
-/// `search_root` — корень игры, внутри которого разрешено искать
-/// `System.json`; обычно это ближайший разрешённый предок файла.
+/// `search_roots` — разрешённые корни-предки файла (от глубоких к
+/// корневым): поиск `System.json` поднимается через них все, чтобы
+/// открытая подпапка игры не отрезала путь к ключу. `None` — поиск
+/// без ограничения (тесты).
 pub fn decode_content(
     path: &Path,
-    search_root: Option<&Path>,
+    search_roots: Option<&[PathBuf]>,
 ) -> Result<(Vec<u8>, RpgmContent), String> {
     let len = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
     if len > MAX_DECODE_BYTES {
@@ -82,7 +84,7 @@ pub fn decode_content(
     let data = fs::read(path).map_err(|e| e.to_string())?;
     // Цепочка ключей: System.json игры → конфигурация приложения →
     // встроенный дефолт RPG Maker.
-    let key = key_for(path, search_root).or_else(crate::keys::rpgmvp);
+    let key = key_for(path, search_roots).or_else(crate::keys::rpgmvp);
     decode_bytes(&data, key)
 }
 
@@ -118,8 +120,8 @@ pub fn decode_bytes(data: &[u8], key: Option<[u8; 16]>) -> Result<(Vec<u8>, Rpgm
 }
 
 /// Возвращает обычный PNG из `.rpgmvp`/`png_` для протокола и миниатюр.
-pub fn decode(path: &Path, search_root: Option<&Path>) -> Result<Vec<u8>, String> {
-    let (content, kind) = decode_content(path, search_root)?;
+pub fn decode(path: &Path, search_roots: Option<&[PathBuf]>) -> Result<Vec<u8>, String> {
+    let (content, kind) = decode_content(path, search_roots)?;
     if kind != RpgmContent::Png {
         return Err("RPG Maker: содержимое не изображение".into());
     }
@@ -130,9 +132,9 @@ pub fn decode(path: &Path, search_root: Option<&Path>) -> Result<Vec<u8>, String
 /// содержимое, формат и MIME для плеера.
 pub fn decode_audio(
     path: &Path,
-    search_root: Option<&Path>,
+    search_roots: Option<&[PathBuf]>,
 ) -> Result<(Vec<u8>, RpgmContent, &'static str), String> {
-    let (content, kind) = decode_content(path, search_root)?;
+    let (content, kind) = decode_content(path, search_roots)?;
     let mime = match kind {
         RpgmContent::Png => return Err("RPG Maker: содержимое не аудио".into()),
         RpgmContent::Ogg => "audio/ogg",
@@ -141,8 +143,8 @@ pub fn decode_audio(
     Ok((content, kind, mime))
 }
 
-fn key_for(path: &Path, search_root: Option<&Path>) -> Option<[u8; 16]> {
-    let system = find_system_json(path, search_root)?;
+fn key_for(path: &Path, search_roots: Option<&[PathBuf]>) -> Option<[u8; 16]> {
+    let system = find_system_json(path, search_roots)?;
 
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<[u8; 16]>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -164,12 +166,16 @@ fn key_for(path: &Path, search_root: Option<&Path>) -> Option<[u8; 16]> {
 
 /// Ищет `System.json` в `data/` или `www/data/` у предков файла.
 ///
-/// Поиск ограничен поддеревом `search_root`: выше разрешённого корня
-/// файлы не читаются.
-fn find_system_json(path: &Path, search_root: Option<&Path>) -> Option<PathBuf> {
+/// Подъём продолжается, пока предок лежит внутри хотя бы одного из
+/// разрешённых корней (`search_roots`); `None` — без ограничения
+/// (тесты). Так открытая подпапка игры (`www/img/pictures`) не
+/// отрезает путь к ключу в корне игры.
+fn find_system_json(path: &Path, search_roots: Option<&[PathBuf]>) -> Option<PathBuf> {
     for ancestor in path.ancestors().skip(1) {
-        if let Some(root) = search_root
-            && !ancestor.starts_with(root)
+        // Граница: поднимаемся только внутри разрешённых корней.
+        if let Some(roots) = search_roots
+            && !roots.is_empty()
+            && !roots.iter().any(|root| ancestor.starts_with(root))
         {
             break;
         }
@@ -246,7 +252,10 @@ mod tests {
         let png = sample_png();
         fs::write(&path, encode(&png, &key)).unwrap();
 
-        assert_eq!(decode(&path, Some(tmp.path())).unwrap(), png);
+        assert_eq!(
+            decode(&path, Some(&[tmp.path().to_path_buf()])).unwrap(),
+            png
+        );
     }
 
     #[test]
@@ -263,7 +272,10 @@ mod tests {
         let png = sample_png();
         fs::write(&path, encode(&png, &key)).unwrap();
 
-        assert_eq!(decode(&path, Some(tmp.path())).unwrap(), png);
+        assert_eq!(
+            decode(&path, Some(&[tmp.path().to_path_buf()])).unwrap(),
+            png
+        );
     }
 
     #[test]
@@ -280,7 +292,10 @@ mod tests {
         let png = sample_png();
         fs::write(&path, encode(&png, &default_key())).unwrap();
 
-        assert_eq!(decode(&path, Some(tmp.path())).unwrap(), png);
+        assert_eq!(
+            decode(&path, Some(&[tmp.path().to_path_buf()])).unwrap(),
+            png
+        );
     }
 
     #[test]
@@ -297,7 +312,10 @@ mod tests {
         fs::write(&path, encode(&png, &default_key())).unwrap();
 
         assert!(is_encrypted_image(&path));
-        assert_eq!(decode(&path, Some(tmp.path())).unwrap(), png);
+        assert_eq!(
+            decode(&path, Some(&[tmp.path().to_path_buf()])).unwrap(),
+            png
+        );
     }
 
     fn sample_ogg() -> Vec<u8> {
@@ -326,7 +344,7 @@ mod tests {
         fs::write(&path, encode(&ogg, &default_key())).unwrap();
 
         assert!(is_encrypted_audio(&path));
-        let (content, kind, mime) = decode_audio(&path, Some(tmp.path())).unwrap();
+        let (content, kind, mime) = decode_audio(&path, Some(&[tmp.path().to_path_buf()])).unwrap();
         assert_eq!(kind, RpgmContent::Ogg);
         assert_eq!(mime, "audio/ogg");
         assert_eq!(content, ogg);
@@ -345,7 +363,7 @@ mod tests {
         fs::write(&path, encode(&m4a, &default_key())).unwrap();
 
         assert!(is_encrypted_audio(&path));
-        let (content, kind, mime) = decode_audio(&path, Some(tmp.path())).unwrap();
+        let (content, kind, mime) = decode_audio(&path, Some(&[tmp.path().to_path_buf()])).unwrap();
         assert_eq!(kind, RpgmContent::M4a);
         assert_eq!(mime, "audio/mp4");
         assert_eq!(content, m4a);
@@ -363,7 +381,7 @@ mod tests {
         let png = sample_png();
         fs::write(&path, encode(&png, &[0u8; 16])).unwrap();
 
-        let error = decode(&path, Some(tmp.path())).unwrap_err();
+        let error = decode(&path, Some(&[tmp.path().to_path_buf()])).unwrap_err();
         assert!(error.contains("ключ"), "{error}");
     }
 
@@ -374,6 +392,6 @@ mod tests {
         let png = sample_png();
         fs::write(&path, encode(&png, &[0u8; 16])).unwrap();
 
-        assert!(decode(&path, Some(tmp.path())).is_err());
+        assert!(decode(&path, Some(&[tmp.path().to_path_buf()])).is_err());
     }
 }

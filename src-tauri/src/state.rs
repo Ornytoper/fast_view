@@ -84,26 +84,42 @@ impl AppState {
             .any(|root| path.starts_with(root))
     }
 
-    /// Ближайший разрешённый предок пути (включая сам путь, если он корень).
-    /// Используется, чтобы ограничить поиск вспомогательных файлов
-    /// (например, `System.json`) разрешённым поддеревом.
-    pub fn deepest_allowed_ancestor(&self, path: &Path) -> Option<PathBuf> {
+    /// Все разрешённые предки пути — от самых глубоких к корневым.
+    /// Поиск служебных файлов (`System.json` игры) должен подниматься
+    /// через ВСЕ посещённые корни: открытая подпапка (`www/img/pictures`)
+    /// не должна отрезать путь к ключу расшифровки в корне игры.
+    pub fn allowed_ancestors(&self, path: &Path) -> Vec<PathBuf> {
+        // Файл может ещё не существовать (превью только запрошено):
+        // канонизируем существующего предка, иначе на macOS симлинк
+        // /var → /private/var ломает сравнение с каноническими корнями.
+        let canonical = match path.canonicalize() {
+            Ok(canonical) => canonical,
+            Err(_) => {
+                let parent = path.parent().and_then(|parent| parent.canonicalize().ok());
+                match parent {
+                    Some(parent) => parent.join(path.file_name().unwrap_or_default()),
+                    None => path.to_path_buf(),
+                }
+            }
+        };
         // Порядок блокировок везде одинаковый: сначала `current`, потом
         // `roots` (иначе возможен дедлок с `is_allowed`).
         let current = self.current.lock().unwrap().clone();
         let roots = self.roots.lock().unwrap();
-        let mut best: Option<&PathBuf> = None;
-        for root in roots.iter().chain(current.iter()) {
-            if !path.starts_with(root) {
-                continue;
-            }
-            let deeper =
-                best.is_none_or(|best| root.components().count() > best.components().count());
-            if deeper {
-                best = Some(root);
+        let mut matched: Vec<PathBuf> = roots
+            .iter()
+            .filter(|root| canonical.starts_with(*root))
+            .cloned()
+            .collect();
+        if let Some(current) = current {
+            let current = current.canonicalize().unwrap_or(current);
+            if canonical.starts_with(&current) {
+                matched.push(current);
             }
         }
-        best.cloned()
+        matched.sort_by_key(|root| std::cmp::Reverse(root.as_os_str().len()));
+        matched.dedup();
+        matched
     }
 
     /// Опасные операции (удаление, переименование, вставка) разрешены
@@ -331,17 +347,48 @@ mod tests {
     }
 
     #[test]
-    fn deepest_allowed_ancestor_prefers_current() {
+    fn allowed_ancestors_prefers_current() {
         let state = AppState::default();
         let tmp = tempfile::tempdir().unwrap();
         let child = tmp.path().join("child");
         std::fs::create_dir(&child).unwrap();
 
         state.set_current(&child);
-        assert_eq!(state.deepest_allowed_ancestor(&child), Some(child.clone()));
+        let child_canonical = child.canonicalize().unwrap();
         assert_eq!(
-            state.deepest_allowed_ancestor(&child.join("file.txt")),
-            Some(child)
+            state.allowed_ancestors(&child).first().cloned(),
+            Some(child_canonical.clone())
+        );
+        assert_eq!(
+            state
+                .allowed_ancestors(&child.join("file.txt"))
+                .first()
+                .cloned(),
+            Some(child_canonical)
+        );
+    }
+
+    #[test]
+    fn allowed_ancestors_reach_visited_game_root() {
+        // Ключ расшифровки RPG Maker может лежать в корне игры, который
+        // пользователь открывал раньше: список корней-предков должен
+        // подниматься сквозь открытую подпапку.
+        let state = AppState::default();
+        let game = tempfile::tempdir().unwrap();
+        let pictures = game.path().join("www/img/pictures");
+        std::fs::create_dir_all(&pictures).unwrap();
+        let pictures_canonical = pictures.canonicalize().unwrap();
+        let game_canonical = game.path().canonicalize().unwrap();
+
+        state.allow(game.path()); // корень игры был посещён
+        state.allow(&pictures); // затем открыли подпапку
+
+        let roots = state.allowed_ancestors(&pictures.join("file.rpgmvp"));
+        assert!(roots.contains(&game_canonical), "{roots:?}");
+        assert!(roots.contains(&pictures_canonical), "{roots:?}");
+        assert!(
+            roots[0] == pictures_canonical,
+            "самый глубокий первым: {roots:?}"
         );
     }
 }

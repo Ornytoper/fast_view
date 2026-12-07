@@ -246,8 +246,8 @@ fn thumbnail_cached(
         return Some((*hit).clone());
     }
 
-    let search_root = app.state::<AppState>().deepest_allowed_ancestor(canonical);
-    let data = thumbnail(canonical, size, search_root.as_deref())?;
+    let search_roots = app.state::<AppState>().allowed_ancestors(canonical);
+    let data = thumbnail(canonical, size, Some(&search_roots))?;
     if std::fs::create_dir_all(&directory).is_ok() {
         // Пишем во временный файл и переименовываем: параллельный читатель
         // не увидит недописанный PNG. Имя случайное и O_EXCL: предсказуемое
@@ -317,11 +317,12 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         };
     }
 
-    // RPG Maker MV: отдаём расшифрованный PNG. Range для картинок не нужен.
-    // Поиск `System.json` ограничиваем разрешённым корнем.
+    // RPG Maker MV/MZ: отдаём расшифрованный PNG. Range для картинок не нужен.
+    // Поиск `System.json` идёт через все посещённые разрешённые корни:
+    // корень игры мог быть открыт раньше, чем подпапка с картинкой.
     if rpgmvp::is_encrypted_image(&canonical) {
-        let search_root = app.state::<AppState>().deepest_allowed_ancestor(&canonical);
-        return match rpgmvp::decode(&canonical, search_root.as_deref()) {
+        let search_roots = app.state::<AppState>().allowed_ancestors(&canonical);
+        return match rpgmvp::decode(&canonical, Some(&search_roots)) {
             Ok(data) if data.len() as u64 <= MAX_INLINE_BYTES => {
                 file_response("image/png".into(), data)
             }
@@ -400,9 +401,9 @@ fn apply_content_policy(
 }
 
 /// Уменьшенная PNG-копия для списка файлов.
-fn thumbnail(path: &Path, size: u32, search_root: Option<&Path>) -> Option<Vec<u8>> {
+fn thumbnail(path: &Path, size: u32, search_roots: Option<&[PathBuf]>) -> Option<Vec<u8>> {
     if rpgmvp::is_encrypted_image(path) {
-        let data = rpgmvp::decode(path, search_root).ok()?;
+        let data = rpgmvp::decode(path, search_roots).ok()?;
         return thumbnail_from_bytes(&data, size);
     }
     thumbnail_in_process(path, size).or_else(|| thumbnail_ffmpeg(path, size))
