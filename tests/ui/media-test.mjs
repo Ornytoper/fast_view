@@ -360,8 +360,12 @@ check(
   "с паролем архив распакован",
   (await page.locator(".modal").innerText()).includes("Извлечено файлов"),
 );
-await page.locator(".modal button", { hasText: "Закрыть" }).click();
-await page.waitForTimeout(200);
+// результат распаковки закрывается сам: клик «Закрыть» не требуется
+await page.waitForFunction(
+  () => document.querySelector(".modal") === null,
+  undefined,
+  { timeout: 4000 },
+);
 
 // исполняемый файл: подтверждение запуска показывает бэкенд нативным
 // диалогом, вебвью диалога не создаёт

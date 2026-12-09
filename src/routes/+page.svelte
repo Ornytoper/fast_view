@@ -1240,6 +1240,22 @@
     void loadDir(dest);
   }
 
+  /// Результат распаковки закрывается сам: кликать «Закрыть» после каждого
+  /// архива лишняя работа. Сначала результат на пару секунд виден
+  /// («Извлечено файлов: N»), потом попап исчезает. Действует и для архива,
+  /// и для распаковки Unity — обе ветки кладут result в один диалог.
+  /// Таймер снимается, если пользователь успел открыть папку или закрыть
+  /// попап руками, а также если распаковка пошла по новой (result снова null).
+  const extractResultCloseMs = 2000;
+  $effect(() => {
+    const result = dialog?.kind === "extract" ? dialog.result : null;
+    if (!result) return;
+    const timer = setTimeout(() => {
+      if (dialog?.kind === "extract" && dialog.result === result) dialog = null;
+    }, extractResultCloseMs);
+    return () => clearTimeout(timer);
+  });
+
   function openRenameDialog(entry: Entry) {
     menu = null;
     dialogValue = entry.name;
