@@ -1354,6 +1354,7 @@ version = "1.23.7"
 dependencies = [
  "aes-gcm",
  "arboard",
+ "base64 0.23.1",
  "dirs 5.0.1",
  "fastview-core",
  "gdkx11",
@@ -1385,6 +1386,7 @@ name = "fastview-core"
 version = "1.23.7"
 dependencies = [
  "aes 0.8.4",
+ "base64 0.23.1",
  "calamine",
  "chardetng",
  "csv",
