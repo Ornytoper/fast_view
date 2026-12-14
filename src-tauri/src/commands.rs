@@ -1047,6 +1047,65 @@ pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(),
     }
 }
 
+/// Фиксирует жест вырезания (`Ctrl+X`): запоминает в бэкенде папку, в
+/// которой он был сделан. Вставка переноса затем разрешает источник из
+/// этой папки, даже если пользователь уже перешёл в папку назначения —
+/// иначе перенести файл в другую папку невозможно (см. `AppState`).
+#[tauri::command]
+pub fn cut_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    for raw in &paths {
+        let source = allowed_path(&state, Path::new(raw))?;
+        // Вырезание разрушает файл: разрешаем только в папке на экране,
+        // как раньше проверялась вставка.
+        if !state.is_in_current(&source) {
+            return Err(format!(
+                "{}: вырезать можно только внутри открытой папки",
+                source.display()
+            ));
+        }
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let current = state
+        .current_dir()
+        .ok_or_else(|| "нет открытой папки".to_string())?;
+    state.set_cut_dir(&current);
+    Ok(())
+}
+
+/// Собственно перенос/копирование: путь-назначение и источники уже
+/// проверены (`allowed_dir`, whitelist, правила переноса).
+fn transfer_paths(dest: &Path, sources: &[PathBuf], cut: bool) -> Result<Vec<String>, String> {
+    let mut created = Vec::new();
+
+    for source in sources {
+        if source.is_dir() && dest.starts_with(source) {
+            return Err("нельзя вложить папку в саму себя".into());
+        }
+        if cut && source.parent() == Some(dest) {
+            continue;
+        }
+        let name = source
+            .file_name()
+            .ok_or_else(|| "у файла нет имени".to_string())?;
+        let target = unique_target(dest, name);
+
+        if cut {
+            if std::fs::rename(source, &target).is_err() {
+                copy_recursive(source, &target)?;
+                remove_path(source)?;
+            }
+        } else {
+            copy_recursive(source, &target)?;
+        }
+
+        created.push(target.to_string_lossy().into_owned());
+    }
+
+    Ok(created)
+}
+
 #[tauri::command]
 pub fn paste_paths(
     state: State<'_, AppState>,
@@ -1058,43 +1117,24 @@ pub fn paste_paths(
     if !state.is_in_current(&dest) {
         return Err("вставлять можно только в открытую папку".into());
     }
-    let mut created = Vec::new();
+    let mut sources = Vec::new();
 
     for raw in paths {
         let source = allowed_path(&state, Path::new(&raw))?;
         // Перемещение — разрушающая операция: источник обязан быть внутри
-        // папки, показанной на экране (то же правило, что у удаления).
-        // Копирование только читает — достаточно членства в whitelist.
-        if cut && !state.is_in_current(&source) {
+        // папки, где пользователь вырезал файлы (жест `Ctrl+X` фиксирует
+        // её в бэкенде). Копирование только читает — достаточно членства
+        // в whitelist.
+        if cut && !state.cut_source_allowed(&source) {
             return Err(format!(
-                "{}: можно перемещать только внутри открытой папки",
+                "{}: перемещать можно только файлы, вырезанные в открытой папке",
                 source.display()
             ));
         }
-        if source.is_dir() && dest.starts_with(&source) {
-            return Err("нельзя вложить папку в саму себя".into());
-        }
-        if cut && source.parent() == Some(dest.as_path()) {
-            continue;
-        }
-        let name = source
-            .file_name()
-            .ok_or_else(|| "у файла нет имени".to_string())?;
-        let target = unique_target(&dest, name);
-
-        if cut {
-            if std::fs::rename(&source, &target).is_err() {
-                copy_recursive(&source, &target)?;
-                remove_path(&source)?;
-            }
-        } else {
-            copy_recursive(&source, &target)?;
-        }
-
-        created.push(target.to_string_lossy().into_owned());
+        sources.push(source);
     }
 
-    Ok(created)
+    transfer_paths(&dest, &sources, cut)
 }
 
 #[tauri::command]
@@ -1327,7 +1367,7 @@ mod tests {
 
     use super::{
         canonical_future_path, choose_initial_dir, cli, copy_recursive, is_prefetchable,
-        sanitize_name, unique_target,
+        sanitize_name, transfer_paths, unique_target,
     };
 
     /// Селектор дисков: буквы валидные, метки не пустые.
@@ -1460,6 +1500,74 @@ mod tests {
         copy_recursive(&src, &dst).unwrap();
 
         assert_eq!(std::fs::read(dst.join("sub/file.txt")).unwrap(), b"data");
+    }
+
+    /// Перенос файла из папки, где он был вырезан, в подпапку: бэкенд
+    /// запоминает папку вырезания, поэтому источник больше не обязан
+    /// лежать в папке назначения (регрессия «можно перемещать только
+    /// внутри открытой папки» при Ctrl+X → переход в подпапку → Ctrl+V).
+    #[test]
+    fn cut_moves_file_into_subfolder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path();
+        let file = parent.join("images.rpa");
+        std::fs::write(&file, b"RPA-3.0").unwrap();
+        let subdir = parent.join("111");
+        std::fs::create_dir(&subdir).unwrap();
+
+        let created = transfer_paths(&subdir, &[file], true).unwrap();
+
+        assert_eq!(
+            created,
+            vec![subdir.join("images.rpa").to_string_lossy().into_owned()]
+        );
+        assert!(!parent.join("images.rpa").exists(), "исходник перенесён");
+        assert_eq!(
+            std::fs::read(subdir.join("images.rpa")).unwrap(),
+            b"RPA-3.0",
+        );
+    }
+
+    /// Вставка в ту же папку, где файл и лежит, ничего не делает.
+    #[test]
+    fn cut_into_same_parent_is_noop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        let created = transfer_paths(tmp.path(), &[file], true).unwrap();
+
+        assert!(created.is_empty());
+        assert!(tmp.path().join("a.txt").exists());
+    }
+
+    /// Папку нельзя вложить в саму себя.
+    #[test]
+    fn cut_rejects_folder_into_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("out");
+        let child = parent.join("111");
+        std::fs::create_dir_all(&child).unwrap();
+
+        let error = transfer_paths(&child, &[parent], true).unwrap_err();
+
+        assert!(error.contains("нельзя вложить"), "{error}");
+    }
+
+    /// Копирование оставляет источник на месте.
+    #[test]
+    fn copy_keeps_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, b"x").unwrap();
+        let subdir = tmp.path().join("dest");
+        std::fs::create_dir(&subdir).unwrap();
+
+        let created = transfer_paths(&subdir, &[file], false).unwrap();
+
+        assert_eq!(created.len(), 1);
+        assert!(tmp.path().join("a.txt").exists());
+        assert!(subdir.join("a.txt").exists());
     }
 
     #[test]

@@ -231,6 +231,7 @@ pub fn run() {
             commands::allow_dialog_dir,
             commands::rename_path,
             commands::trash_paths,
+            commands::cut_paths,
             commands::paste_paths,
             commands::clipboard_read,
             commands::clipboard_write,

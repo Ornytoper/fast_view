@@ -19,6 +19,13 @@ pub const CACHE_BUDGET_BYTES: usize = 32 * 1024 * 1024;
 pub struct AppState {
     roots: Mutex<Vec<PathBuf>>,
     current: Mutex<Option<PathBuf>>,
+    /// Папка, в которой пользователь в последний раз вырезал файлы
+    /// (`Ctrl+X`). Фиксируется бэкендом в момент вырезания — там папка
+    /// была текущей и видимой на экране. Вставка переноса разрешает
+    /// источник из неё, иначе перенести файл в другую папку было бы
+    /// невозможно: после навигации в папку назначения текущей
+    /// оказывается уже она, и источник «выпадает» из проверки.
+    cut_dir: Mutex<Option<PathBuf>>,
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
@@ -48,6 +55,7 @@ impl Default for AppState {
         Self {
             roots: Mutex::new(vec![cache_dir.clone()]),
             current: Mutex::new(None),
+            cut_dir: Mutex::new(None),
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
@@ -136,6 +144,28 @@ impl AppState {
     /// Запоминает папку, которую сейчас показывает приложение.
     pub fn set_current(&self, path: &Path) {
         *self.current.lock().unwrap() = Some(path.to_path_buf());
+    }
+
+    pub fn current_dir(&self) -> Option<PathBuf> {
+        self.current.lock().unwrap().clone()
+    }
+
+    /// Фиксирует папку вырезания. Вызывается только из `cut_paths`,
+    /// который заранее проверил, что она текущая и все пути в ней.
+    pub fn set_cut_dir(&self, dir: &Path) {
+        *self.cut_dir.lock().unwrap() = Some(dir.to_path_buf());
+    }
+
+    /// Перенос разрешён из папки, где файлы были вырезаны: она была
+    /// текущей в момент жеста `Ctrl+X` и пользователь видел её. Если
+    /// бэкенд-жест вырезания ещё не зафиксирован (старое поведение,
+    /// например прямой вызов `paste_paths` в тестах), проверяем как
+    /// раньше — по текущей папке.
+    pub fn cut_source_allowed(&self, path: &Path) -> bool {
+        match &*self.cut_dir.lock().unwrap() {
+            Some(dir) => path.starts_with(dir),
+            None => self.is_in_current(path),
+        }
     }
 
     /// Нельзя удалить открытую папку и её предков: это сломало бы текущее
@@ -313,6 +343,38 @@ mod tests {
 
         state.set_current(&root);
         assert!(state.is_in_current(&elsewhere));
+    }
+
+    /// Перенос (cut+paste) разрешён из папки вырезания, а не из текущей:
+    /// пользователь вырезает файлы в одной папке и вставляет их в другую.
+    #[test]
+    fn cut_sources_come_from_cut_dir_not_current() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = state.allow(tmp.path());
+        let from = root.join("out");
+        let into = root.join("out").join("111");
+        std::fs::create_dir_all(&into).unwrap();
+
+        // Пока вырезание не зафиксировано, действует старое правило.
+        state.set_current(&from);
+        assert!(state.cut_source_allowed(&from.join("images.rpa")));
+
+        // Ctrl+X фиксирует папку вырезания; пользователь перешёл в 111.
+        state.set_cut_dir(&from);
+        state.set_current(&into);
+        assert!(
+            state.cut_source_allowed(&from.join("images.rpa")),
+            "источник из папки вырезания разрешён"
+        );
+        assert!(
+            !state.cut_source_allowed(&root.join("elsewhere").join("x.rpa")),
+            "чужая папка не разрешена"
+        );
+
+        // Вставить скопированное из любого разрешённого корня по-прежнему
+        // можно: копирование не разрушает источник.
+        assert!(state.is_in_current(&into.join("z.txt")));
     }
 
     #[test]

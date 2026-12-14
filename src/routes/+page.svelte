@@ -16,6 +16,7 @@
     clipboardRead,
     clipboardWrite,
     createDir,
+    cutPaths,
     extractArchive,
     getSettings,
     hexPreview,
@@ -1344,10 +1345,22 @@
     }
   }
 
-  function copySelection(cut: boolean) {
+  async function copySelection(cut: boolean) {
     const entries = selectedEntries;
     if (!entries.length) return;
-    clipboard = { paths: entries.map((entry) => entry.path), cut };
+    const paths = entries.map((entry) => entry.path);
+    clipboard = { paths, cut };
+    // Папку вырезания фиксирует бэкенд: вставка переноса затем работает
+    // и после перехода в папку назначения, а не только там, где вырезали.
+    if (cut) {
+      try {
+        await cutPaths(paths);
+      } catch (error) {
+        clipboard = null;
+        showNotice(String(error));
+        return;
+      }
+    }
     showNotice(
       entries.length === 1
         ? $t(cut ? "cutDone" : "copied", { name: entries[0].name })

@@ -270,6 +270,18 @@ await page.waitForTimeout(500);
 const trashed = await page.evaluate(() => window.__trashed ?? []);
 check("в корзину ушли все выбранные", trashed.length === 12, `путей: ${trashed.length}`);
 
+// вырезание доходит до бэкенда: жест фиксируется, перенос из другой папки
+// (вырезать здесь — вставить в подпапке) разрешён
+await (await row("tone.mp3")).click();
+await page.keyboard.press("Control+x");
+await page.waitForTimeout(250);
+const cutPaths = await page.evaluate(() => window.__cut ?? []);
+check(
+  "Ctrl+X фиксирует вырезание в бэкенде",
+  cutPaths.length === 1 && cutPaths[0].includes("tone.mp3"),
+  JSON.stringify(cutPaths),
+);
+
 // короткий клип зацикливается, а не встаёт на паузу
 await (await row("short.webm")).click();
 await page.waitForTimeout(3600);

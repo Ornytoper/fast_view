@@ -57,6 +57,10 @@ export const renamePath = (path: string, newName: string) =>
   invoke<string>("rename_path", { path, newName });
 export const trashPaths = (paths: string[]) =>
   invoke<void>("trash_paths", { paths });
+/// Жест вырезания бэкенд запоминает сам: папку вырезания он проверит при
+/// вставке переноса, даже если пользователь уже перешёл в другую папку.
+export const cutPaths = (paths: string[]) =>
+  invoke<void>("cut_paths", { paths });
 export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
   invoke<string[]>("paste_paths", { paths, destDir, cut });
 /// Буфер обмена через бэкенд: клик по нативному меню macOS — не жест
