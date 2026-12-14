@@ -59,4 +59,5 @@ gdkx11 = "0.18"
 x11rb = "0.13"
 
 [dev-dependencies]
+base64 = "0.23"
 tempfile = "3.27.0"

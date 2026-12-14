@@ -19,7 +19,7 @@ const HTML_CSP: &str =
 use tauri::{AppHandle, Manager};
 
 use fastview_core::classify::mime_for_path;
-use fastview_core::rpgmvp;
+use fastview_core::{bgb, rpgmvp};
 
 use crate::range::{parse_range, read_range};
 use crate::state::AppState;
@@ -331,6 +331,18 @@ pub fn handle(app: &AppHandle, request: &tauri::http::Request<Vec<u8>>) -> Respo
         };
     }
 
+    // .bgb — PNG в base64-тексте (Brothel City и превью эмулятора BGB):
+    // отдаём декодированный PNG. Range не нужен, инлайн-лимит как у rpgmvp.
+    if bgb_head(&canonical) {
+        return match bgb::decode(&canonical) {
+            Ok(data) if data.len() as u64 <= MAX_INLINE_BYTES => {
+                file_response("image/png".into(), data)
+            }
+            Ok(_) => plain(StatusCode::PAYLOAD_TOO_LARGE, "too large"),
+            Err(_) => plain(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad bgb"),
+        };
+    }
+
     let mime = mime_for_path(&canonical);
     let range = request
         .headers()
@@ -406,7 +418,22 @@ fn thumbnail(path: &Path, size: u32, search_roots: Option<&[PathBuf]>) -> Option
         let data = rpgmvp::decode(path, search_roots).ok()?;
         return thumbnail_from_bytes(&data, size);
     }
+    if bgb_head(path) {
+        let data = bgb::decode(path).ok()?;
+        return thumbnail_from_bytes(&data, size);
+    }
     thumbnail_in_process(path, size).or_else(|| thumbnail_ffmpeg(path, size))
+}
+
+/// Проверяет префикс base64-PNG в начале `.bgb`: первые 16 байт файла
+/// (полное чтение делает декодер, если проверка пройдена).
+fn bgb_head(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|mut file| file.read(&mut head).ok())
+        .is_some_and(|read| bgb::handles(path, &head[..read]))
 }
 
 fn thumbnail_from_bytes(data: &[u8], size: u32) -> Option<Vec<u8>> {
@@ -627,5 +654,27 @@ mod tests {
         let path = tmp.path().join("note.txt");
         std::fs::write(&path, b"not an image").unwrap();
         assert!(thumbnail(&path, 48, None).is_none());
+    }
+
+    #[test]
+    fn bgb_thumbnail_is_png() {
+        // .bgb — PNG в base64-тексте без паддинга, с CRLF, как в Brothel City.
+        let tmp = tempfile::tempdir().unwrap();
+        let png = image::RgbImage::from_fn(100, 80, |x, y| image::Rgb([x as u8, y as u8, 0]));
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        png.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+        use base64::Engine;
+        let text = base64::engine::general_purpose::STANDARD
+            .encode(buffer.into_inner())
+            .trim_end_matches('=')
+            .to_string();
+        let (head, tail) = text.split_at(text.len() / 2);
+        let path = tmp.path().join("img.bgb");
+        std::fs::write(&path, format!("{head}\r\n{tail}\r\n")).unwrap();
+
+        let data = thumbnail(&path, 48, None).expect("миниатюра из .bgb");
+        assert!(data.starts_with(b"\x89PNG"), "PNG-миниатюра");
+        let decoded = image::load_from_memory(&data).unwrap();
+        assert!(decoded.width() <= 48 && decoded.height() <= 48);
     }
 }
