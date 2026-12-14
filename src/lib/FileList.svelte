@@ -108,6 +108,7 @@
       case "svg":
       case "avif":
       case "rpgmvp":
+      case "bgb":
         return "▧";
       case "pdf":
       case "doc":

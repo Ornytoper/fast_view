@@ -74,6 +74,7 @@ const IMAGE_EXTS = new Set([
   "ico",
   "svg",
   "rpgmvp",
+  "bgb",
 ]);
 
 export function isImage(entry: Entry): boolean {
@@ -138,6 +139,7 @@ const THUMB_EXTS = new Set([
   "tif",
   "tiff",
   "rpgmvp",
+  "bgb",
 ]);
 
 export function thumbUrl(entry: Entry, size = 48): string | null {
