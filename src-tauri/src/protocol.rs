@@ -677,4 +677,29 @@ mod tests {
         let decoded = image::load_from_memory(&data).unwrap();
         assert!(decoded.width() <= 48 && decoded.height() <= 48);
     }
+
+    #[test]
+    fn bgb_bad_base64_thumbnail_is_none() {
+        // Ломаный base64 после валидного префикса: ветка декодирования
+        // отвечает ошибкой, миниатюра не падает и не зависает (нет данных).
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("broken.bgb");
+        std::fs::write(&path, "iVBORw0KGgoAAAANS!!!!\r\n").unwrap();
+
+        assert!(thumbnail(&path, 48, None).is_none());
+    }
+
+    #[test]
+    fn bgb_oversized_thumbnail_is_none() {
+        // Файл больше лимита (64 МиБ): декодер отсекает по размеру до
+        // чтения в память, миниатюры нет.
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("huge.bgb");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(fastview_core::bgb::MAX_DECODE_BYTES + 1)
+            .unwrap();
+        drop(file);
+
+        assert!(thumbnail(&path, 48, None).is_none());
+    }
 }

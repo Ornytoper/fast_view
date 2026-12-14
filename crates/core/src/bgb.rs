@@ -19,7 +19,7 @@ pub const PNG_B64_PREFIX: &[u8] = b"iVBORw0KGgo";
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Ограничение на размер файла: превью не должно читать гигантские
 /// файлы в память. Совпадает с лимитом инлайн-изображений.
-const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_DECODE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Расширение `bgb` и PNG-префикс в начале файла.
 pub fn handles(path: &Path, head: &[u8]) -> bool {
