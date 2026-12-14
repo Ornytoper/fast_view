@@ -159,6 +159,9 @@ pub fn mime_for_path(path: &Path) -> String {
         Some("rpgmvp" | "png_") => return "image/png".into(),
         Some("rpgmvo" | "ogg_") => return "audio/ogg".into(),
         Some("rpgmvm" | "m4a_") => return "audio/mp4".into(),
+        // .bgb не форсируем здесь: без проверки содержимого (префикса
+        // base64-PNG) неизвестно, картинка это или обычный текст —
+        // MIME решает `detect_mime` по заголовку файла.
         _ => {}
     }
     mime_guess::from_path(path)
@@ -172,6 +175,9 @@ pub fn detect_mime(path: &Path, head: &[u8]) -> String {
         Some("rpgmvp" | "png_") => return "image/png".into(),
         Some("rpgmvo" | "ogg_") => return "audio/ogg".into(),
         Some("rpgmvm" | "m4a_") => return "audio/mp4".into(),
+        // .bgb — картинка только если начинается с base64-PNG; иначе
+        // это обычный текст (сейвы эмулятора BGB) и решают эвристики.
+        Some("bgb") if head.starts_with(crate::bgb::PNG_B64_PREFIX) => return "image/png".into(),
         _ => {}
     }
     // Бандлы Unity начинаются с `UnityFS`, но `infer` их не знает и охотно
@@ -210,6 +216,10 @@ pub fn classify(path: &Path, head: &[u8], is_dir: bool) -> Classification {
         FileKind::Font
     } else if ARCHIVE_EXTS.contains(&ext.as_str()) {
         FileKind::Archive
+    } else if crate::bgb::handles(path, head) {
+        // .bgb (base64-PNG) — картинка; без префикса решение по расширению
+        // не принимается.
+        FileKind::Image
     } else if IMAGE_EXTS.contains(&ext.as_str()) || mime.starts_with("image/") {
         FileKind::Image
     } else if mime == "application/pdf" || ext == "pdf" {
@@ -278,6 +288,24 @@ mod tests {
         let c = classify(Path::new("GameOver.rpgmvp"), b"RPGMV\x00\x00\x00", false);
         assert_eq!(c.kind, FileKind::Image);
         assert_eq!(c.mime, "image/png");
+    }
+
+    #[test]
+    fn bgb_is_image() {
+        let head = b"iVBORw0KGgoAAAANSUhEUgAAAPQAAAJY";
+        let c = classify(Path::new("CH/1.bgb"), head, false);
+        assert_eq!(c.kind, FileKind::Image);
+        assert_eq!(c.mime, "image/png");
+        assert!(c.binary);
+    }
+
+    #[test]
+    fn bgb_without_png_prefix_is_text() {
+        // Base64-текст без PNG-префикса: не картинка, не бинарь.
+        let head = b"c3VwcG9ydCB0ZXh0dXJlcyBpcyBhIGxvdyBwcmlvcml0eSBmZWF0dXJl";
+        let c = classify(Path::new("CH/1.bgb"), head, false);
+        assert_ne!(c.kind, FileKind::Image);
+        assert!(c.kind == FileKind::Text || c.kind == FileKind::Binary);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 pub mod archive_extract;
+pub mod bgb;
 pub mod classify;
 pub mod formats;
 pub mod keys;

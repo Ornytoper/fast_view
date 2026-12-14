@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Core (GUI-free) logic for fastview"
 
 [dependencies]
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 aes = "0.8"
