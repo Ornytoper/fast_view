@@ -22,3 +22,5 @@ tests/ui/.site/
 /.npm-cache/
 /.playwright-browsers/
 /tests/ui/.site/
+
+/.worktrees/
