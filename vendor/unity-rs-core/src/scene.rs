@@ -249,9 +249,8 @@ pub fn read_game_object(
     object_index: usize,
     limits: SceneReadLimits,
 ) -> Result<GameObject> {
-    // CAB-файлы Addressables-бандлов не содержат версии, но при fmt >= 16
-    // (Unity 5.5+) компоненты GameObject — PPtr без int32-индекса: layout
-    // однозначен, гейт ниже смотрит на версию serialized-формата.
+    // CAB-файлы Addressables-бандлов с неизвестной версией:
+    // см. `legacy_game_object_components` в `object_name.rs`.
     if file.unity_version.is_stripped() && file.header.version.0 < 16 {
         return Err(Error::unsupported(
             "GameObject requires a Unity version because component entries changed in Unity 5.5",
@@ -897,9 +896,9 @@ mod tests {
             &[(GAME_OBJECT_CLASS_ID, 7, Vec::new())],
             &[],
         );
-        // CAB-файлы Addressables-бандлов не содержат версии; при fmt >= 16
-        // layout компонентов GameObject однозначен и читается без версии.
-        // Старый serialized-формат (fmt < 16) по-прежнему требует версию.
+        // CAB-файлы Addressables-бандлов: см. `legacy_game_object_components`
+        // в `object_name.rs`. Старый serialized-формат (fmt < 16)
+        // по-прежнему требует версию.
         let mut legacy_format = stripped;
         legacy_format.header.version.0 = 13;
         let error = read_game_object(&legacy_format, 0, SceneReadLimits::default()).unwrap_err();

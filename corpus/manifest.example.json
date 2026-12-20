@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "name": "example-game",
+      "input": "../../corpus-input/example-game/example-game_Data",
+      "expected": "snapshots/example-game.json",
+      "enabled": false
+    },
+    {
+      "name": "example-bundle-read-only",
+      "input": "../../corpus-input/example-bundle/data.unity3d",
+      "enabled": false
+    },
+    {
+      "name": "example-stripped-bundle",
+      "input": "../../corpus-input/stripped/data.unity3d",
+      "unity_version": "2022.3.62f2",
+      "enabled": false
+    }
+  ]
+}

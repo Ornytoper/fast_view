@@ -221,7 +221,7 @@ fn collection_input(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn open_studio(path: &Path, limit: u64) -> Result<Studio, String> {
+pub fn open_studio(path: &Path, limit: u64) -> Result<Studio, String> {
     let limits = AssetLoadLimits {
         maximum_single_entry_bytes: limit.min(MAX_INPUT_BYTES),
         maximum_expanded_bytes: limit,

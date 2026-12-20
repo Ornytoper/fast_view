@@ -60,21 +60,7 @@ pub fn read_object_name_metadata(
             "serialized object index {object_index} is out of range"
         ))
     })?;
-    let mut reader = match ObjectNameReader::new(file, object_index, limits) {
-        Ok(reader) => reader,
-        Err(error) => {
-            eprintln!(
-                "SIMDBG reader-fail file={} obj={} class={} ver={} fmt={} platform={}: {error}",
-                file.user_information,
-                object.path_id,
-                object.class_id,
-                file.unity_version_string,
-                file.header.version.0,
-                file.target_platform
-            );
-            return Err(error);
-        }
-    };
+    let mut reader = ObjectNameReader::new(file, object_index, limits)?;
     match object.class_id {
         GAME_OBJECT_CLASS_ID => {
             reader.read_editor_extension_prefix()?;
@@ -100,21 +86,8 @@ pub fn read_object_name_metadata(
                 reader.skip(1, "GameObject Tuanjie editor-info flag")?;
                 reader.align(4)?;
             }
-            let name = match reader.read_aligned_string("GameObject name") {
-                Ok(name) => name,
-                Err(error) => {
-                    eprintln!(
-                        "SIMDBG name-fail file={} path_id={} ver={} fmt={}: {error}",
-                        file.user_information,
-                        object.path_id,
-                        file.unity_version_string,
-                        file.header.version.0
-                    );
-                    return Err(error);
-                }
-            };
             Ok(Some(ObjectNameMetadata {
-                name: Some(name),
+                name: Some(reader.read_aligned_string("GameObject name")?),
                 ..ObjectNameMetadata::default()
             }))
         }
