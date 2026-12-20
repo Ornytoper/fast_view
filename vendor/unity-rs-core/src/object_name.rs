@@ -60,14 +60,28 @@ pub fn read_object_name_metadata(
             "serialized object index {object_index} is out of range"
         ))
     })?;
-    let mut reader = ObjectNameReader::new(file, object_index, limits)?;
+    let mut reader = match ObjectNameReader::new(file, object_index, limits) {
+        Ok(reader) => reader,
+        Err(error) => {
+            eprintln!(
+                "SIMDBG reader-fail file={} obj={} class={} ver={} fmt={} platform={}: {error}",
+                file.user_information,
+                object.path_id,
+                object.class_id,
+                file.unity_version_string,
+                file.header.version.0,
+                file.target_platform
+            );
+            return Err(error);
+        }
+    };
     match object.class_id {
         GAME_OBJECT_CLASS_ID => {
             reader.read_editor_extension_prefix()?;
             let component_count = reader.read_count(
                 "GameObject component",
                 limits.maximum_game_object_components,
-                if file.unity_version.components() < (5, 5, 0) {
+                if legacy_game_object_components(file) {
                     4_usize.checked_add(reader.pptr_size()).ok_or_else(|| {
                         Error::invalid_data("GameObject component size overflowed")
                     })?
@@ -76,7 +90,7 @@ pub fn read_object_name_metadata(
                 },
             )?;
             for _ in 0..component_count {
-                if file.unity_version.components() < (5, 5, 0) {
+                if legacy_game_object_components(file) {
                     reader.skip(4, "GameObject legacy component index")?;
                 }
                 let _component = reader.read_pptr()?;
@@ -86,8 +100,21 @@ pub fn read_object_name_metadata(
                 reader.skip(1, "GameObject Tuanjie editor-info flag")?;
                 reader.align(4)?;
             }
+            let name = match reader.read_aligned_string("GameObject name") {
+                Ok(name) => name,
+                Err(error) => {
+                    eprintln!(
+                        "SIMDBG name-fail file={} path_id={} ver={} fmt={}: {error}",
+                        file.user_information,
+                        object.path_id,
+                        file.unity_version_string,
+                        file.header.version.0
+                    );
+                    return Err(error);
+                }
+            };
             Ok(Some(ObjectNameMetadata {
-                name: Some(reader.read_aligned_string("GameObject name")?),
+                name: Some(name),
                 ..ObjectNameMetadata::default()
             }))
         }
@@ -146,6 +173,18 @@ const fn is_managed_named_object_class(class_id: i32) -> bool {
             | 329 // VideoClip
             | 687_078_895 // SpriteAtlas
     )
+}
+
+/// До Unity 5.5 включительно первый элемент компонента — `Int32`-индекс.
+/// Версия может быть неизвестна (0.0.0) у CAB-файлов из Addressables-бандлов:
+/// в этом случае смотрим на версию serialized-формата — fmt ≥ 16 (Unity 5.5+)
+/// означает современный layout с `PPtr`.
+pub(crate) fn legacy_game_object_components(file: &SerializedFile) -> bool {
+    let components = file.unity_version.components();
+    if components == (0, 0, 0) {
+        return file.header.version.0 < 16;
+    }
+    components < (5, 5, 0) && file.header.version.0 < 16
 }
 
 fn has_tuanjie_game_object_editor_info(file: &SerializedFile) -> bool {

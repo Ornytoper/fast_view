@@ -2923,6 +2923,11 @@ mod tests {
     use flate2::write::GzEncoder;
 
     use crate::Error;
+    use crate::monobehaviour::{MonoBehaviourReadLimits, read_mono_script};
+    use crate::object_name::{
+        ObjectNameReadLimits, legacy_game_object_components, read_object_name_metadata,
+    };
+    use crate::scene::{SceneReadLimits, read_game_object};
     use crate::serialized::{ContainerMetadataReadLimits, SerializedFile};
     use crate::source::Region;
     use crate::unity_version::UnityVersion;
@@ -4424,6 +4429,105 @@ mod tests {
             loaded.file.unity_version_string == "0.0.0"
                 && loaded.file.unity_version == explicit_version
         }));
+    }
+
+    /// CAB-файлы Addressables-бандлов объявляют пустую версию (ревизия бандла
+    /// «5.x.x» не парсится), поэтому читатели обязаны опираться на версию
+    /// serialized-формата, а не на (0,0,0)-эвристики.
+    #[test]
+    fn unknown_version_game_object_uses_modern_layout() {
+        let mut game_object = Vec::new();
+        push_i32(&mut game_object, 1); // component count
+        push_pptr(&mut game_object, 0, 1); // component PPtr: fmt >= 14 — 12 bytes
+        push_i32(&mut game_object, 0); // layer
+        push_aligned_string(&mut game_object, "loading_screen_bg");
+
+        let file = SerializedFile::open(Region::from_bytes(synthetic_v22_file(
+            "",
+            &[(1, 1, game_object)],
+            &[],
+        )))
+        .unwrap();
+        assert_eq!(file.unity_version.components(), (0, 0, 0));
+        assert_eq!(file.header.version.0, 22);
+
+        let metadata =
+            read_object_name_metadata(&file, 0, ObjectNameReadLimits::default()).unwrap();
+        assert_eq!(
+            metadata.and_then(|metadata| metadata.name).as_deref(),
+            Some("loading_screen_bg")
+        );
+
+        let game_object = read_game_object(&file, 0, SceneReadLimits::default()).unwrap();
+        assert_eq!(game_object.name, "loading_screen_bg");
+        assert_eq!(game_object.layer, 0);
+        assert_eq!(game_object.components.len(), 1);
+        assert_eq!(game_object.components[0].legacy_index, None);
+        assert_eq!(game_object.components[0].component.path_id, 1);
+    }
+
+    #[test]
+    fn unknown_version_monoscript_reads_modern() {
+        let mut mono_script = Vec::new();
+        push_aligned_string(&mut mono_script, "boot");
+        push_i32(&mut mono_script, 0); // execution order
+        mono_script.extend_from_slice(&[0_u8; 16]); // properties hash
+        push_aligned_string(&mut mono_script, "Boot");
+        push_aligned_string(&mut mono_script, "");
+        push_aligned_string(&mut mono_script, "Assembly-CSharp");
+
+        let file = SerializedFile::open(Region::from_bytes(synthetic_v22_file(
+            "",
+            &[(115, 1, mono_script.clone())],
+            &[],
+        )))
+        .unwrap();
+        assert_eq!(file.unity_version.components(), (0, 0, 0));
+
+        let script = read_mono_script(&file, 0, MonoBehaviourReadLimits::default()).unwrap();
+        assert_eq!(script.name, "boot");
+        assert_eq!(script.execution_order, Some(0));
+        assert_eq!(script.class_name, "Boot");
+        assert_eq!(script.namespace, "");
+        assert_eq!(script.assembly_name, "Assembly-CSharp");
+        assert_eq!(script.is_editor_script, None);
+
+        // Для fmt < 19 layout MonoScript действительно версия-зависим, поэтому
+        // прежняя ошибка сохраняется.
+        let mut legacy = SerializedFile::open(Region::from_bytes(synthetic_v22_file(
+            "",
+            &[(115, 1, mono_script.clone())],
+            &[],
+        )))
+        .unwrap();
+        legacy.header.version.0 = 15;
+        let error = read_mono_script(&legacy, 0, MonoBehaviourReadLimits::default()).unwrap_err();
+        assert!(error.to_string().contains("requires a Unity version"));
+    }
+
+    #[test]
+    fn legacy_game_object_component_gate_uses_format_for_unknown_versions() {
+        let mut file = SerializedFile::open(Region::from_bytes(synthetic_v22_file(
+            "",
+            &[(1, 1, vec![0_u8; 16])],
+            &[],
+        )))
+        .unwrap();
+        assert_eq!(file.unity_version.components(), (0, 0, 0));
+
+        // fmt >= 16 (Unity 5.5+): компоненты — PPtr без int32-индекса.
+        assert!(!legacy_game_object_components(&file));
+
+        file.header.version.0 = 13;
+        // Неизвестная версия при старом serialized-формате: legacy-ветка.
+        assert!(legacy_game_object_components(&file));
+
+        file.unity_version = UnityVersion::new(5, 4, 0);
+        assert!(legacy_game_object_components(&file));
+
+        file.header.version.0 = 22;
+        // Современный serialized-формат всегда шире legacy-индекса.
+        assert!(!legacy_game_object_components(&file));
     }
 
     fn empty_v22_serialized_file() -> Vec<u8> {

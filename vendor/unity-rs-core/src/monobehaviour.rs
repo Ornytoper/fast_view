@@ -173,12 +173,20 @@ pub fn read_mono_script(
     object_index: usize,
     limits: MonoBehaviourReadLimits,
 ) -> Result<MonoScript> {
-    if file.unity_version.is_stripped() {
-        return Err(Error::unsupported(
-            "MonoScript metadata requires a Unity version because its layout is version-dependent",
-        ));
-    }
-    let version = file.unity_version.components();
+    // CAB-файлы Addressables-бандлов не содержат версию (ревизия бандла
+    // «5.x.x» парсится в 0.0.0). Для fmt ≥ 19 (Unity 2019+) MonoScript-тэг
+    // «версия-зависим» только в том, что поля после 2018.2 не читаются.
+    let version = if file.unity_version.is_stripped() {
+        if file.header.version.0 >= 19 {
+            (2019, 0, 0)
+        } else {
+            return Err(Error::unsupported(
+                "MonoScript metadata requires a Unity version because its layout is version-dependent",
+            ));
+        }
+    } else {
+        file.unity_version.components()
+    };
     let mut reader = ObjectPayloadReader::new(
         file,
         object_index,

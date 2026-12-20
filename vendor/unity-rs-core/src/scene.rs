@@ -249,7 +249,10 @@ pub fn read_game_object(
     object_index: usize,
     limits: SceneReadLimits,
 ) -> Result<GameObject> {
-    if file.unity_version.is_stripped() {
+    // CAB-файлы Addressables-бандлов не содержат версии, но при fmt >= 16
+    // (Unity 5.5+) компоненты GameObject — PPtr без int32-индекса: layout
+    // однозначен, гейт ниже смотрит на версию serialized-формата.
+    if file.unity_version.is_stripped() && file.header.version.0 < 16 {
         return Err(Error::unsupported(
             "GameObject requires a Unity version because component entries changed in Unity 5.5",
         ));
@@ -262,7 +265,7 @@ pub fn read_game_object(
         limits,
     )?;
     let editor_extension = reader.read_editor_extension()?;
-    let legacy_components = reader.version < (5, 5, 0);
+    let legacy_components = crate::object_name::legacy_game_object_components(file);
     let element_size = reader
         .pptr_size()
         .checked_add(usize::from(legacy_components) * 4)
@@ -423,7 +426,6 @@ struct SceneObjectReader {
     path_id: i64,
     target_platform: i32,
     format_version: u32,
-    version: (u32, u32, u32),
     limits: SceneReadLimits,
     reference_bytes_read: u64,
 }
@@ -460,7 +462,6 @@ impl SceneObjectReader {
             path_id: object.path_id,
             target_platform: file.target_platform,
             format_version: file.header.version.0,
-            version: file.unity_version.components(),
             limits,
             reference_bytes_read: 0,
         })
@@ -896,7 +897,12 @@ mod tests {
             &[(GAME_OBJECT_CLASS_ID, 7, Vec::new())],
             &[],
         );
-        let error = read_game_object(&stripped, 0, SceneReadLimits::default()).unwrap_err();
+        // CAB-файлы Addressables-бандлов не содержат версии; при fmt >= 16
+        // layout компонентов GameObject однозначен и читается без версии.
+        // Старый serialized-формат (fmt < 16) по-прежнему требует версию.
+        let mut legacy_format = stripped;
+        legacy_format.header.version.0 = 13;
+        let error = read_game_object(&legacy_format, 0, SceneReadLimits::default()).unwrap_err();
         assert!(error.to_string().contains("Unity version"));
     }
 
