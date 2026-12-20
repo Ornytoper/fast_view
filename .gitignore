@@ -24,3 +24,7 @@ tests/ui/.site/
 /tests/ui/.site/
 
 /.worktrees/
+
+# Вендоренный crate — отдельный workspace, артефакты и lock не хранятся
+vendor/unity-rs-core/target/
+vendor/unity-rs-core/Cargo.lock
