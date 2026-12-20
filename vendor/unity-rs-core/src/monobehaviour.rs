@@ -174,11 +174,17 @@ pub fn read_mono_script(
     limits: MonoBehaviourReadLimits,
 ) -> Result<MonoScript> {
     // CAB-файлы Addressables-бандлов не содержат версию (ревизия бандла
-    // «5.x.x» парсится в 0.0.0). Для fmt ≥ 19 (Unity 2019+) MonoScript-тэг
-    // «версия-зависим» только в том, что поля после 2018.2 не читаются.
+    // «5.x.x» парсится в 0.0.0). Поле «версия-зависимо» только одно —
+    // хвостовой `is_editor_script`, существующий до 2018.2:
+    // fmt ≥ 19 (Unity 2019+) → современный layout без него;
+    // fmt 17–18 (Unity 5.6–2018.1) → layout с хвостовым bool;
+    // fmt < 17 → прежняя ошибка.
     let version = if file.unity_version.is_stripped() {
-        if file.header.version.0 >= 19 {
+        let format = file.header.version.0;
+        if format >= 19 {
             (2019, 0, 0)
+        } else if format >= 17 {
+            (2017, 0, 0)
         } else {
             return Err(Error::unsupported(
                 "MonoScript metadata requires a Unity version because its layout is version-dependent",

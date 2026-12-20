@@ -130,6 +130,46 @@ pub fn decode(path: &Path, search_roots: Option<&[PathBuf]>) -> Result<Vec<u8>, 
 
 /// Расшифровывает аудио (`rpgmvo`/`rpgmvm`/`ogg_`/`m4a_`), возвращая
 /// содержимое, формат и MIME для плеера.
+/// Формат содержимого по первым 32 байтам файла — без полного чтения.
+/// Кэш-хит должен проверяться до расшифровки, а имя кэш-файла уже
+/// требует расширения.
+pub fn sniff_extension(
+    path: &Path,
+    search_roots: Option<&[PathBuf]>,
+) -> Result<RpgmContent, String> {
+    let mut data = fs::read(path).map_err(|e| e.to_string())?;
+    data.truncate(32);
+    if data.starts_with(PNG_SIGNATURE) {
+        return Ok(RpgmContent::Png);
+    }
+    if data.starts_with(b"OggS") {
+        return Ok(RpgmContent::Ogg);
+    }
+    if data.len() < 32 || !data.starts_with(MAGIC) {
+        return Err("RPG Maker: неверный заголовок".into());
+    }
+
+    // Первые 16 байт содержимого заксорены ключом — расшифровываем их,
+    // остальное для сниффа сигнатуры не нужно.
+    let key = key_for(path, search_roots)
+        .or_else(crate::keys::rpgmvp)
+        .unwrap_or_else(default_key);
+    let mut first = data[16..32].to_vec();
+    for (byte, key_byte) in first.iter_mut().zip(key.iter()) {
+        *byte ^= key_byte;
+    }
+    if first.starts_with(&[0x89, b'P', b'N', b'G']) {
+        return Ok(RpgmContent::Png);
+    }
+    if first.starts_with(b"OggS") {
+        return Ok(RpgmContent::Ogg);
+    }
+    if first.len() >= 8 && &first[4..8] == b"ftyp" {
+        return Ok(RpgmContent::M4a);
+    }
+    Err("RPG Maker: неверный ключ шифрования".into())
+}
+
 pub fn decode_audio(
     path: &Path,
     search_roots: Option<&[PathBuf]>,

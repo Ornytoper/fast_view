@@ -4,12 +4,19 @@
 //! аудио (`.rpgmvo`/`rpgmvm`/`ogg_`/`m4a_`) нужно расшифровать на диск:
 //! медиасервер и плеер работают с файлами.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use fastview_core::rpgmvp;
 
 use crate::office::file_key;
+
+/// Счётчик уникальных имён partial-файлов: два конкурентных вызова
+/// не должны делить inode расшифровки.
+static PARTIAL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Дисковый кэш расшифрованного аудио не должен расти бесконечно.
 const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -26,16 +33,26 @@ pub fn ensure_audio(
         return Ok(None);
     }
 
-    let (content, kind, _) = rpgmvp::decode_audio(source, search_roots)?;
-
     let dir = cache_dir.join("rpgm");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let target = dir.join(format!("{}.{}", file_key(source), kind.extension()));
+    let key = file_key(source);
+    let content_kind = rpgmvp::sniff_extension(source, search_roots).map_err(|error| {
+        crate::debug_log(&format!("rpgm sniff failed: {error}"));
+        error
+    })?;
+    let target = dir.join(format!("{key}.{}", content_kind.extension()));
+
+    // Кэш-хит до расшифровки: ключ уже включает путь+mtime+size.
     if target.exists() {
         return Ok(Some(target));
     }
 
-    let partial = dir.join(format!("{}.part.{}", file_key(source), kind.extension()));
+    let (content, _, _) = rpgmvp::decode_audio(source, search_roots)?;
+
+    // Уникальный partial: два конкурентных вызова не делят inode,
+    // иначе обрывки записи могут установиться навсегда.
+    let sequence = PARTIAL_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let partial = dir.join(format!("{key}.{sequence}.part"));
     fs::write(&partial, &content).map_err(|e| e.to_string())?;
     if fs::rename(&partial, &target).is_err() {
         fs::copy(&partial, &target).map_err(|e| e.to_string())?;
