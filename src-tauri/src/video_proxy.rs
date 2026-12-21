@@ -20,7 +20,7 @@ const QUICK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Версия схемы видео-прокси: старые файлы с другими параметрами
 /// перекодирования не должны переиспользоваться после обновления.
-const VIDEO_PROXY_VERSION: &str = "v2";
+const VIDEO_PROXY_VERSION: &str = "v3";
 /// Клипы не длиннее этого порога зацикливаются напрямую, без склейки:
 /// иначе двухсекундный ролик кодировался бы как десятисекундный.
 const LOOP_DIRECT_SECONDS: f64 = 2.0;
