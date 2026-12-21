@@ -28,6 +28,7 @@ pub struct AppState {
     cut_dir: Mutex<Option<PathBuf>>,
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
+    prefetch_cancel: Mutex<Option<Arc<AtomicBool>>>,
     generation: Arc<AtomicU64>,
     // Sushi-семантика закрытия по повторному Space — только на Linux.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -58,6 +59,7 @@ impl Default for AppState {
             cut_dir: Mutex::new(None),
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
+            prefetch_cancel: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
             last_shown: Mutex::new(None),
             cache_dir,
@@ -198,6 +200,18 @@ impl AppState {
         token
     }
 
+    /// Новый запрос префетча отменяет предыдущую пачку, но не превью:
+    /// переход на уже готовящегося соседа должен переиспользовать его прокси.
+    pub fn begin_prefetch(&self) -> Arc<AtomicBool> {
+        let token = Arc::new(AtomicBool::new(false));
+        let mut current = self.prefetch_cancel.lock().unwrap();
+        if let Some(previous) = current.take() {
+            previous.store(true, Ordering::Relaxed);
+        }
+        *current = Some(token.clone());
+        token
+    }
+
     pub fn generation_handle(&self) -> Arc<AtomicU64> {
         self.generation.clone()
     }
@@ -274,6 +288,24 @@ mod tests {
 
         assert!(first.load(Ordering::Relaxed));
         assert!(!second.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn begin_prefetch_cancels_previous() {
+        let state = AppState::default();
+        let first = state.begin_prefetch();
+        let second = state.begin_prefetch();
+        assert!(first.load(Ordering::Relaxed));
+        assert!(!second.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn begin_preview_does_not_cancel_prefetch() {
+        let state = AppState::default();
+        let prefetch = state.begin_prefetch();
+        let preview = state.begin_preview();
+        assert!(!prefetch.load(Ordering::Relaxed));
+        assert!(!preview.load(Ordering::Relaxed));
     }
 
     #[test]
