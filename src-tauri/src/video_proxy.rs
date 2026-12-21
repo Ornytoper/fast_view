@@ -261,9 +261,17 @@ pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) 
         "-y".to_string(),
     ];
     if let Some(repeats) = concat_repeats {
+        // AVI с «packed B-frames» при повторном чтении отдаёт сброшенные
+        // метки времени: без +genpts muxer отбрасывает повторные копии и
+        // прокси получается длиной в один исходный клип вместо ~10 с.
         // Конечное число повторов входа; длительность ограничиваем ниже
         // через -t, чтобы суммарный ролик был ~10 с.
-        args.extend(["-stream_loop".to_string(), repeats.to_string()]);
+        args.extend([
+            "-fflags".to_string(),
+            "+genpts".to_string(),
+            "-stream_loop".to_string(),
+            repeats.to_string(),
+        ]);
     }
     args.extend([
         "-i".to_string(),
@@ -553,6 +561,7 @@ mod tests {
     #[test]
     fn concat_loop_count_is_finite() {
         let args = transcode_args(Path::new("in.avi"), Path::new("out.mp4"), Some(2)).join(" ");
+        assert!(args.contains("-fflags +genpts"), "{args}");
         assert!(args.contains("-stream_loop 2"), "{args}");
         assert!(!args.contains("-stream_loop -1"), "{args}");
         assert!(args.contains("-t 10"), "{args}");
