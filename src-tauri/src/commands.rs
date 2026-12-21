@@ -443,6 +443,17 @@ fn media_url_with_nonce(state: &AppState, path: &Path) -> String {
     format!("{base}?cb={nonce}")
 }
 
+/// Фоновый воркер прерывается между задачами, если префетч отменён или
+/// началось новое превью: незавершённая задача не отменяется, но следующая
+/// не встаёт в очередь перед актуальным превью.
+fn prefetch_should_stop(
+    cancel: &AtomicBool,
+    generation: &std::sync::atomic::AtomicU64,
+    expected: u64,
+) -> bool {
+    cancel.load(Ordering::Relaxed) || generation.load(Ordering::SeqCst) != expected
+}
+
 /// Готовит превью соседних файлов в фоне; не блокирует UI.
 #[tauri::command]
 pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
@@ -486,18 +497,18 @@ pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<
     let prefetch_cache = state.cache_dir().to_path_buf();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
         for path in video_jobs {
-            if prefetch_cancel.load(Ordering::Relaxed) {
+            if prefetch_should_stop(&prefetch_cancel, &worker_generation, expected) {
                 break;
             }
             let _ = video_proxy::ensure_proxy(&path, &prefetch_cache, &prefetch_cancel);
         }
         let mut ready = Vec::new();
         for (path, key) in jobs {
+            if prefetch_should_stop(&prefetch_cancel, &worker_generation, expected) {
+                break;
+            }
             if video_proxy::needs_image_proxy(&path) {
                 let _ = video_proxy::ensure_image_proxy(&path, &prefetch_cache);
-            }
-            if worker_generation.load(Ordering::SeqCst) != expected {
-                break;
             }
             if let Ok(value) = render_preview(&path, &RenderContext::default())
                 && matches!(
@@ -1461,6 +1472,22 @@ mod tests {
 
         // Ничего нет — старт невозможен.
         assert_eq!(choose_initial_dir(None, None, None, None), None);
+    }
+
+    #[test]
+    fn prefetch_stops_on_generation_change_or_cancel() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        let cancel = AtomicBool::new(false);
+        let generation = AtomicU64::new(1);
+        assert!(!super::prefetch_should_stop(&cancel, &generation, 1));
+
+        generation.store(2, Ordering::SeqCst);
+        assert!(super::prefetch_should_stop(&cancel, &generation, 1));
+
+        let generation = AtomicU64::new(1);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(super::prefetch_should_stop(&cancel, &generation, 1));
     }
 
     #[test]

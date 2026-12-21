@@ -309,7 +309,7 @@ pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) 
 
 /// Обновляет mtime прокси при кэш-хите, чтобы `evict` считал его свежим.
 fn touch(path: &Path) {
-    if let Ok(file) = fs::File::open(path) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
         let _ = file.set_modified(SystemTime::now());
     }
 }
