@@ -35,6 +35,7 @@ const LOOP_THRESHOLD_SECONDS: f64 = 15.0;
 
 /// Результат подготовки прокси: путь файла для плеера и нужно ли его
 /// зацикливать.
+#[derive(Debug)]
 pub struct ProxyMedia {
     pub path: PathBuf,
     pub loop_hint: bool,
@@ -242,7 +243,16 @@ pub fn ffmpeg_available() -> bool {
     })
 }
 
-pub fn transcode_args(input: &Path, output: &Path, concat: bool) -> Vec<String> {
+fn concat_repeats_for(duration: f64) -> u32 {
+    if !duration.is_finite() || duration <= 0.0 {
+        return 1;
+    }
+    ((CONCAT_TARGET_SECONDS / duration).ceil() as u32)
+        .saturating_sub(1)
+        .max(1)
+}
+
+pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -250,10 +260,10 @@ pub fn transcode_args(input: &Path, output: &Path, concat: bool) -> Vec<String> 
         "-nostdin".to_string(),
         "-y".to_string(),
     ];
-    if concat {
-        // Бесконечный повтор входа; длительность ограничиваем ниже,
-        // чтобы граница цикла наступала редко.
-        args.extend(["-stream_loop".to_string(), "-1".to_string()]);
+    if let Some(repeats) = concat_repeats {
+        // Конечное число повторов входа; длительность ограничиваем ниже
+        // через -t, чтобы суммарный ролик был ~10 с.
+        args.extend(["-stream_loop".to_string(), repeats.to_string()]);
     }
     args.extend([
         "-i".to_string(),
@@ -282,7 +292,7 @@ pub fn transcode_args(input: &Path, output: &Path, concat: bool) -> Vec<String> 
         "-movflags".to_string(),
         "+faststart".to_string(),
     ]);
-    if concat {
+    if concat_repeats.is_some() {
         args.extend(["-t".to_string(), format!("{CONCAT_TARGET_SECONDS}")]);
     }
     args.push(output.to_string_lossy().into_owned());
@@ -312,10 +322,13 @@ pub fn ensure_proxy(
         .unwrap_or(false);
     // Небольшой допуск: контейнер иногда отдаёт 2.004 с для клипа ровно
     // в 2 секунды — такой клип всё равно должен идти напрямую.
-    let concat = loop_hint
-        && duration
-            .map(|d| d > LOOP_DIRECT_SECONDS + 0.05 && d < CONCAT_THRESHOLD_SECONDS)
-            .unwrap_or(false);
+    let concat_repeats = loop_hint
+        .then(|| {
+            duration
+                .filter(|d| *d > LOOP_DIRECT_SECONDS + 0.05 && *d < CONCAT_THRESHOLD_SECONDS)
+                .map(concat_repeats_for)
+        })
+        .flatten();
 
     if !needs_proxy(source) {
         // Формат WebKit plays напрямую (mp4) — прокси не нужен.
@@ -349,7 +362,7 @@ pub fn ensure_proxy(
 
     let partial = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.part.mp4"));
     let mut child = Command::new("ffmpeg")
-        .args(transcode_args(source, &partial, concat))
+        .args(transcode_args(source, &partial, concat_repeats))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -517,7 +530,7 @@ mod tests {
 
     #[test]
     fn transcode_targets_h264_with_faststart() {
-        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4"), false).join(" ");
+        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4"), None).join(" ");
         assert!(args.contains("-c:v libx264"));
         assert!(args.contains("-preset ultrafast"));
         assert!(args.contains("-crf 26"));
@@ -526,6 +539,79 @@ mod tests {
         assert!(args.contains("+faststart"));
         assert!(args.contains("0:a:0?"), "аудио optional");
         assert!(args.ends_with("out.mp4"));
+    }
+
+    #[test]
+    fn concat_loop_count_is_finite() {
+        let args = transcode_args(Path::new("in.avi"), Path::new("out.mp4"), Some(2)).join(" ");
+        assert!(args.contains("-stream_loop 2"), "{args}");
+        assert!(!args.contains("-stream_loop -1"), "{args}");
+        assert!(args.contains("-t 10"), "{args}");
+        assert_eq!(concat_repeats_for(4.0), 2);
+        assert_eq!(concat_repeats_for(2.65), 3);
+        assert_eq!(concat_repeats_for(4.666_667), 2);
+        assert_eq!(concat_repeats_for(0.0), 1);
+    }
+
+    #[test]
+    fn avi_concat_proxy_completes_with_finite_loops() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("loop.avi");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=12:duration=3",
+                "-c:v",
+                "mpeg4",
+                "-bf",
+                "2",
+                "-q:v",
+                "5",
+            ])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let media = ensure_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .expect("прокси создан");
+        assert!(media.loop_hint, "клип 3 с зацикливается");
+        let duration = media_duration(&media.path).expect("длительность прокси");
+        assert!(duration >= 9.0, "ожидалось ~10 с, получено {duration}");
+    }
+
+    #[test]
+    fn cancelled_proxy_leaves_no_partial() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.avi");
+        fs::write(&source, b"RIFF").unwrap();
+        let cancel = AtomicBool::new(true);
+        let error = ensure_proxy(&source, tmp.path(), &cancel).unwrap_err();
+        assert_eq!(error, "cancelled");
+        let partials: Vec<_> = fs::read_dir(tmp.path().join("video"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| entry.file_name().to_string_lossy().contains(".part."))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(partials.is_empty(), "{partials:?}");
     }
 
     #[test]
