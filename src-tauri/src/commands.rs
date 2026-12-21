@@ -446,11 +446,13 @@ fn media_url_with_nonce(state: &AppState, path: &Path) -> String {
 /// Готовит превью соседних файлов в фоне; не блокирует UI.
 #[tauri::command]
 pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    let prefetch_cancel = state.begin_prefetch();
     let generation = state.generation_handle();
     let expected = generation.load(Ordering::SeqCst);
     let worker_generation = generation.clone();
 
     let mut jobs: Vec<(PathBuf, CacheKey)> = Vec::new();
+    let mut video_jobs: Vec<PathBuf> = Vec::new();
     for path in paths {
         let Ok(canonical) = Path::new(&path).canonicalize() else {
             continue;
@@ -464,22 +466,31 @@ pub async fn prefetch(state: State<'_, AppState>, paths: Vec<String>) -> Result<
         if !meta.is_file() {
             continue;
         }
-        if !is_prefetchable(&canonical) {
-            continue;
+        match prefetch_class(&canonical) {
+            Some(PrefetchClass::Video) => video_jobs.push(canonical),
+            Some(PrefetchClass::Render) => {
+                let key = cache_key(&canonical, &meta);
+                if state.cached(&key).is_some() {
+                    continue;
+                }
+                jobs.push((canonical, key));
+            }
+            None => continue,
         }
-        let key = cache_key(&canonical, &meta);
-        if state.cached(&key).is_some() {
-            continue;
-        }
-        jobs.push((canonical, key));
     }
 
-    if jobs.is_empty() {
+    if jobs.is_empty() && video_jobs.is_empty() {
         return Ok(());
     }
 
     let prefetch_cache = state.cache_dir().to_path_buf();
     let rendered = tauri::async_runtime::spawn_blocking(move || {
+        for path in video_jobs {
+            if prefetch_cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = video_proxy::ensure_proxy(&path, &prefetch_cache, &prefetch_cancel);
+        }
         let mut ready = Vec::new();
         for (path, key) in jobs {
             if video_proxy::needs_image_proxy(&path) {
@@ -555,20 +566,21 @@ fn cache_key(path: &Path, meta: &std::fs::Metadata) -> CacheKey {
     }
 }
 
-fn is_prefetchable(path: &Path) -> bool {
-    // Вместо дублирующего списка расширений определяем по классификации:
-    // предзагружаем только лёгкие форматы (текст, картинка, таблица), которые
-    // рендерятся быстро. PDF/офис/архивы/медиа/шрифты/HTML пропускаем — их
-    // конвертация дорогая и не должна запускаться при листании соседей.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefetchClass {
+    Render,
+    Video,
+}
+
+fn prefetch_class(path: &Path) -> Option<PrefetchClass> {
     use fastview_core::classify::FileKind;
 
-    let Ok(head) = read_head(path, 8192) else {
-        return false;
-    };
-    matches!(
-        fastview_core::classify::classify(path, &head, false).kind,
-        FileKind::Text | FileKind::Image | FileKind::Table
-    )
+    let head = read_head(path, 8192).ok()?;
+    match fastview_core::classify::classify(path, &head, false).kind {
+        FileKind::Text | FileKind::Image | FileKind::Table => Some(PrefetchClass::Render),
+        FileKind::Video if video_proxy::needs_proxy(path) => Some(PrefetchClass::Video),
+        _ => None,
+    }
 }
 
 fn to_payload(rendered: RenderedPreview, path: &Path, state: &AppState) -> PreviewPayload {
@@ -1366,8 +1378,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        canonical_future_path, choose_initial_dir, cli, copy_recursive, is_prefetchable,
-        sanitize_name, transfer_paths, unique_target,
+        PrefetchClass, canonical_future_path, choose_initial_dir, cli, copy_recursive,
+        prefetch_class, sanitize_name, transfer_paths, unique_target,
     };
 
     /// Селектор дисков: буквы валидные, метки не пустые.
@@ -1452,22 +1464,27 @@ mod tests {
     }
 
     #[test]
-    fn prefetchable_is_light_formats_only() {
+    fn prefetch_class_accepts_rendered_formats_and_video_proxies() {
         let tmp = tempfile::tempdir().unwrap();
 
         let text = tmp.path().join("note.txt");
         std::fs::write(&text, "hello").unwrap();
-        assert!(is_prefetchable(&text), "текст можно предзагружать");
+        assert_eq!(prefetch_class(&text), Some(PrefetchClass::Render));
 
         let png = tmp.path().join("pixel.png");
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
-        assert!(is_prefetchable(&png), "картинку можно предзагружать");
+        assert_eq!(prefetch_class(&png), Some(PrefetchClass::Render));
 
-        // Тяжёлые форматы не предзагружаются, даже если конвертер установлен.
+        for name in ["clip.avi", "clip.webm"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"RIFF").unwrap();
+            assert_eq!(prefetch_class(&path), Some(PrefetchClass::Video), "{name}");
+        }
+
         for name in ["doc.docx", "movie.mp4", "archive.zip", "font.ttf"] {
             let path = tmp.path().join(name);
             std::fs::write(&path, b"PK\x03\x04").unwrap();
-            assert!(!is_prefetchable(&path), "{name} не должен предзагружаться");
+            assert_eq!(prefetch_class(&path), None, "{name} не предзагружается");
         }
     }
 
