@@ -299,6 +299,13 @@ pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) 
     args
 }
 
+/// Обновляет mtime прокси при кэш-хите, чтобы `evict` считал его свежим.
+fn touch(path: &Path) {
+    if let Ok(file) = fs::File::open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
 /// Возвращает путь к прокси (создаёт при необходимости) или None, если
 /// прокси не нужен или ffmpeg не установлен — тогда играем исходник.
 pub fn ensure_proxy(
@@ -343,6 +350,7 @@ pub fn ensure_proxy(
     let key = file_key(source);
     let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.mp4"));
     if target.exists() {
+        touch(&target);
         return Ok(Some(ProxyMedia {
             path: target,
             loop_hint,
@@ -351,6 +359,7 @@ pub fn ensure_proxy(
 
     let _guard = TRANSCODE_LOCK.lock().map_err(|e| e.to_string())?;
     if target.exists() {
+        touch(&target);
         return Ok(Some(ProxyMedia {
             path: target,
             loop_hint,
@@ -612,6 +621,32 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(partials.is_empty(), "{partials:?}");
+    }
+
+    #[test]
+    fn cache_hit_refreshes_proxy_mtime() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.avi");
+        fs::write(&source, b"RIFF").unwrap();
+        let dir = tmp.path().join("video");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
+        fs::write(&target, b"x").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let media = ensure_proxy(&source, tmp.path(), &cancel).unwrap().unwrap();
+        assert_eq!(media.path, target);
+        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+        assert!(modified > SystemTime::UNIX_EPOCH, "mtime не обновлён");
     }
 
     #[test]
