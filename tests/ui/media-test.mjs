@@ -99,6 +99,24 @@ await (await row("clip.mp4")).hover();
 await page.waitForTimeout(900);
 check("наведение не открывает панель", !(await pane()));
 
+// Пассивно записываем все присвоения video.loop, чтобы поймать стартовый
+// loop=true, не блокируя тайминг проверок (waitForFunction сдвигал проверку
+// постера за окно, где подложка ещё видна).
+await page.evaluate(() => {
+  window.__loopTrace = [];
+  const proto = HTMLMediaElement.prototype;
+  const desc = Object.getOwnPropertyDescriptor(proto, "loop");
+  Object.defineProperty(proto, "loop", {
+    get() {
+      return desc.get.call(this);
+    },
+    set(value) {
+      window.__loopTrace.push(value);
+      desc.set.call(this, value);
+    },
+  });
+});
+
 // клик по видео открывает панель и запускает его
 await (await row("clip.mp4")).click();
 await page.waitForTimeout(420);
@@ -115,6 +133,15 @@ check(
 );
 await page.waitForTimeout(1600);
 const headerAfter = await headerBox();
+// На Linux/WebKitGTK первое присвоение loop обязано быть true (старт в
+// обход сломанного on-disk buffering), иначе видео уходит в паузу
+// буферизации на старте; настоящая политика применяется после старта.
+const loopTrace = await page.evaluate(() => window.__loopTrace || []);
+check(
+  "на Linux плеер стартует с loop=true",
+  loopTrace.length > 0 && loopTrace[0] === true,
+  JSON.stringify(loopTrace.slice(0, 6)),
+);
 check(
   "тулбар не сдвигается при открытии панели",
   Math.abs(headerBefore.x - headerAfter.x) < 0.5 &&
@@ -301,6 +328,55 @@ check(
   "клип с loop=true зациклен и играет",
   isLoop === true && !s.paused && s.t > 0.05,
   `loop=${isLoop} ${JSON.stringify(s)}`,
+);
+
+// Буферизация на старте (WebKit держит пайплайн «на паузе буферизации»,
+// не ставя паузу самому элементу) не должна выглядеть как зависание:
+// currentTime не двигается с самого начала, и плеер не перезагружает src
+// (перезагрузка дописывает `&r=N` к адресу). Регрессия: «3 перезапуска
+// при открытии webm».
+await (await row("clip.mp4")).click();
+await vid().evaluate((v) =>
+  Object.defineProperty(v, "currentTime", { configurable: true, get: () => 0 }),
+);
+await page.waitForTimeout(3000);
+const frozenResult = await vid().evaluate((v) => {
+  const src = v.currentSrc || "";
+  const paused = v.paused;
+  delete v.currentTime;
+  return { src, paused };
+});
+check(
+  "замороженный с самого начала currentTime не перезагружает src",
+  frozenResult.paused === false && !/[?&]r=/.test(frozenResult.src),
+  `${frozenResult.paused ? "paused" : "playing"}: ${frozenResult.src}`,
+);
+
+// Пауза буферизации WebKit больше не лечится паузой→пуском (шторм на
+// границах цикла) — старт защищён стартовым loop=true до первого play().
+
+// WebKitGTK иногда не отдаёт ended (его спуриос-EOS guard затирает EOS,
+// когда позиция чуть меньше длительности): время упирается в конец и
+// стоит. Не-зацикленный ролик должен получить паузу на последнем кадре,
+// а не перезагрузку с начала.
+const nearEndFreeze = await vid().evaluate((v) => {
+  const target = Math.max(0, v.duration - 0.1);
+  Object.defineProperty(v, "currentTime", { configurable: true, get: () => target });
+  return { duration: v.duration, src: v.currentSrc || "" };
+});
+await page.waitForTimeout(2200);
+const nearEndResult = await vid().evaluate((v) => {
+  const src = v.currentSrc || "";
+  const paused = v.paused;
+  delete v.currentTime;
+  return { src, paused };
+});
+check(
+  "замороженный у конца ставит паузу без перезагрузки",
+  Number.isFinite(nearEndFreeze.duration) &&
+    nearEndResult.paused === true &&
+    nearEndResult.src === nearEndFreeze.src,
+  `d=${nearEndFreeze.duration} ${nearEndResult.paused ? "paused" : "playing"}: ${nearEndFreeze.src} -> ${nearEndResult.src}`,
 );
 
 // прогресс распаковки архива

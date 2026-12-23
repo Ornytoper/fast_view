@@ -45,6 +45,9 @@
   /// размере (кадр рисуется в углу чёрного прямоугольника). На macOS
   /// источник меняем через пересоздание элемента ({#key}).
   const MAC_WEBVIEW = /Macintosh/.test(navigator.userAgent);
+  /// WebKitGTK (только Linux): у него свойство паузы буферизации — см.
+  /// комментарий у `loopPolicyApplied` в обработчике плеера.
+  const LINUX_WEBKIT = /Linux/.test(navigator.userAgent) && !MAC_WEBVIEW;
   let mediaEpoch = $state(0);
   /// Пока идёт подготовка/первый кадр — поверх видео показываем постер.
   let starting = $state(false);
@@ -249,25 +252,90 @@
     /// не растёт. Перезагружаем источник — loop сохраняется.
     let lastTime = -1;
     let frozenChecks = 0;
+    /// Замороженный на нуле currentTime на старте — это не зависшая
+    /// граница цикла, а буферизация WebKit: при `loop=false` пайплайн
+    /// встаёт «на паузу буферизации», не ставя паузу самому элементу, и
+    /// время не идёт ~0,5–1 с. Перезагрузка в этот момент роняет
+    /// начавшееся воспроизведение («3 перезапуска при открытии»).
+    /// Считаем «зависанием» только остановку после того, как время хоть
+    /// раз пошло; пуском занят отдельный watchdog в `startPipeline`.
+    let playbackAdvanced = false;
+    /// Настоящая политика зацикливания (≤1,5 с — loop, иначе — один
+    /// проигрыш). На WebKitGTK её нельзя применять до старта: при
+    /// `loop=false` в момент play() WebKit делает FLUSHING-сик и его
+    /// on-disk buffering (сломан, gstreamer #3129 — WebKit сам отключает
+    /// его только для loop) сбрасывает процент до 1% и роняет пайплайн в
+    /// «Pausing stream for buffering» без возобновления. Поэтому на Linux
+    /// стартуем с loop=true (segment-сик без сброса буфера — как в старых
+    /// версиях), а политику применяем, когда время пошло.
+    let loopPolicyApplied = !LINUX_WEBKIT;
+    /// Настоящая политика зацикливания — та же, что в tryPlay.
+    const policyLoop = () =>
+      mediaLoop ||
+      (Number.isFinite(element.duration) &&
+        element.duration > 0 &&
+        element.duration <= LOOP_MAX_SECONDS);
     const progressTimer = setInterval(() => {
       if (cancelled) return;
       const time = element.currentTime;
       if (!element.paused && !element.ended) {
-        frozenChecks = Math.abs(time - lastTime) < 0.01 ? frozenChecks + 1 : 0;
-        if (frozenChecks >= 2 && attempts < 3) {
-          attempts += 1;
-          void debugLog(`loop stalled, reload #${attempts} url=${url}`);
-          if (MAC_WEBVIEW) {
-            // Повторный load() того же элемента на WKWebView может
-            // оставить слой видео в неправильном размере — пересоздаём.
-            mediaEpoch += 1;
-          } else {
-            element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
-            element.load();
+        if (time > 0.05) {
+          playbackAdvanced = true;
+          if (!loopPolicyApplied) {
+            loopPolicyApplied = true;
+            element.loop = policyLoop();
           }
-          lastTime = -1;
-          frozenChecks = 0;
+        }
+        if (!playbackAdvanced) {
+          lastTime = time;
           return;
+        }
+        frozenChecks = Math.abs(time - lastTime) < 0.01 ? frozenChecks + 1 : 0;
+        if (frozenChecks >= 2) {
+          // WebKitGTK иногда не отдаёт ended у не-зацикленных роликов:
+          // его спуриос-EOS guard затирает EOS, когда позиция чуть меньше
+          // длительности (гонка с флагом EOS у sink), время упирается в
+          // конец и стоит. Такой стоп — не зависание, а завершение:
+          // ставим паузу на последнем кадре вместо перезагрузки с начала
+          // (иначе ролик зациклично перезапускается до исчерпания
+          // попыток). Для зацикленных роликов стоп у конца — это граница
+          // цикла, их по-прежнему лечит перезагрузка.
+          const nearEnd =
+            !element.loop &&
+            Number.isFinite(element.duration) &&
+            element.duration > 0 &&
+            element.duration - time <= 0.5;
+          if (nearEnd) {
+            void debugLog(`stalled near end, finishing t=${time.toFixed(2)}`);
+            element.pause();
+            frozenChecks = 0;
+            lastTime = time;
+            return;
+          }
+          if (attempts < 3) {
+            attempts += 1;
+            void debugLog(`loop stalled, reload #${attempts} url=${url}`);
+            if (MAC_WEBVIEW) {
+              // Повторный load() того же элемента на WKWebView может
+              // оставить слой видео в неправильном размере — пересоздаём.
+              mediaEpoch += 1;
+            } else {
+              if (LINUX_WEBKIT) {
+                // Перезагрузка идёт мимо startPipeline: сбрасываем применение
+                // политики, чтобы tryPlay снова поставил loop=true до первого
+                // play() — иначе FLUSH-сик ловит паузу буферизации. Само
+                // loop ставит tryPlay; при load() значение ещё старое, так что
+                // on-disk buffering остаётся включённым — как в старых версиях
+                // (с ним границы цикла не зависают).
+                loopPolicyApplied = false;
+              }
+              element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
+              element.load();
+            }
+            lastTime = -1;
+            frozenChecks = 0;
+            return;
+          }
         }
       } else {
         frozenChecks = 0;
@@ -283,12 +351,10 @@
       if (cancelled) return;
       // Зацикливание задаёт бэкенд: ролики не длиннее 1,5 с помечаются
       // как зацикленные. Если подсказки нет (старый ответ), применяем тот
-      // же порог по длительности.
-      element.loop =
-        mediaLoop ||
-        (Number.isFinite(element.duration) &&
-          element.duration > 0 &&
-          element.duration <= LOOP_MAX_SECONDS);
+      // же порог по длительности. На Linux до первого продвижения времени
+      // держим loop=true — иначе WebKitGTK проваливается в паузу
+      // буферизации на старте (см. комментарий у loopPolicyApplied).
+      element.loop = loopPolicyApplied ? policyLoop() : true;
       if (!autoplayVideo) return;
       // Linux/GStreamer: беззвучный автоплей иначе не стартует.
       // macOS WKWebView и WebView2 играют со звуком в контексте действия
