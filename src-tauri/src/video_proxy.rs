@@ -20,18 +20,10 @@ const QUICK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Версия схемы видео-прокси: старые файлы с другими параметрами
 /// перекодирования не должны переиспользоваться после обновления.
-const VIDEO_PROXY_VERSION: &str = "v3";
-/// Клипы не длиннее этого порога зацикливаются напрямую, без склейки:
-/// иначе двухсекундный ролик кодировался бы как десятисекундный.
-const LOOP_DIRECT_SECONDS: f64 = 2.0;
-/// Ролики от 2 до 5 секунд склеиваются в более длинный прокси: иначе
-/// WebKit/GStreamer переживает «фриз» на каждой границе цикла, а у арт-лупов
-/// граница наступает каждые пару секунд.
-const CONCAT_THRESHOLD_SECONDS: f64 = 5.0;
-/// Целевая длительность склейки.
-const CONCAT_TARGET_SECONDS: f64 = 10.0;
-/// Зацикливаются ролики до этой длительности.
-const LOOP_THRESHOLD_SECONDS: f64 = 15.0;
+const VIDEO_PROXY_VERSION: &str = "v4";
+/// Зацикливаются только ролики не длиннее этого порога (типичные
+/// арт-лупы в играх); всё длиннее проигрывается один раз.
+const LOOP_THRESHOLD_SECONDS: f64 = 1.5;
 
 /// Результат подготовки прокси: путь файла для плеера и нужно ли его
 /// зацикливать.
@@ -243,16 +235,11 @@ pub fn ffmpeg_available() -> bool {
     })
 }
 
-fn concat_repeats_for(duration: f64) -> u32 {
-    if !duration.is_finite() || duration <= 0.0 {
-        return 1;
-    }
-    ((CONCAT_TARGET_SECONDS / duration).ceil() as u32)
-        .saturating_sub(1)
-        .max(1)
+fn loop_hint_for(duration: Option<f64>) -> bool {
+    duration.is_some_and(|d| d <= LOOP_THRESHOLD_SECONDS)
 }
 
-pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) -> Vec<String> {
+pub fn transcode_args(input: &Path, output: &Path) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -260,19 +247,6 @@ pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) 
         "-nostdin".to_string(),
         "-y".to_string(),
     ];
-    if let Some(repeats) = concat_repeats {
-        // AVI с «packed B-frames» при повторном чтении отдаёт сброшенные
-        // метки времени: без +genpts muxer отбрасывает повторные копии и
-        // прокси получается длиной в один исходный клип вместо ~10 с.
-        // Конечное число повторов входа; длительность ограничиваем ниже
-        // через -t, чтобы суммарный ролик был ~10 с.
-        args.extend([
-            "-fflags".to_string(),
-            "+genpts".to_string(),
-            "-stream_loop".to_string(),
-            repeats.to_string(),
-        ]);
-    }
     args.extend([
         "-i".to_string(),
         input.to_string_lossy().into_owned(),
@@ -300,9 +274,6 @@ pub fn transcode_args(input: &Path, output: &Path, concat_repeats: Option<u32>) 
         "-movflags".to_string(),
         "+faststart".to_string(),
     ]);
-    if concat_repeats.is_some() {
-        args.extend(["-t".to_string(), format!("{CONCAT_TARGET_SECONDS}")]);
-    }
     args.push(output.to_string_lossy().into_owned());
     args
 }
@@ -329,21 +300,9 @@ pub fn ensure_proxy(
     }
 
     let duration = media_duration(source);
-    // Зацикливаются короткие ролики. Клипы до 2 секунд loop'аются напрямую:
-    // склейка в 10 секунд сделала бы старт в разы дольше. Ролики 2–5 секунд
-    // по-прежнему склеиваются, чтобы реже упираться в границу цикла.
-    let loop_hint = duration
-        .map(|d| d < LOOP_THRESHOLD_SECONDS)
-        .unwrap_or(false);
-    // Небольшой допуск: контейнер иногда отдаёт 2.004 с для клипа ровно
-    // в 2 секунды — такой клип всё равно должен идти напрямую.
-    let concat_repeats = loop_hint
-        .then(|| {
-            duration
-                .filter(|d| *d > LOOP_DIRECT_SECONDS + 0.05 && *d < CONCAT_THRESHOLD_SECONDS)
-                .map(concat_repeats_for)
-        })
-        .flatten();
+    // Зацикливаются только короткие ролики не длиннее 1,5 с; остальные
+    // проигрываются один раз и останавливаются на последнем кадре.
+    let loop_hint = loop_hint_for(duration);
 
     if !needs_proxy(source) {
         // Формат WebKit plays напрямую (mp4) — прокси не нужен.
@@ -379,7 +338,7 @@ pub fn ensure_proxy(
 
     let partial = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.part.mp4"));
     let mut child = Command::new("ffmpeg")
-        .args(transcode_args(source, &partial, concat_repeats))
+        .args(transcode_args(source, &partial))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -547,7 +506,7 @@ mod tests {
 
     #[test]
     fn transcode_targets_h264_with_faststart() {
-        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4"), None).join(" ");
+        let args = transcode_args(Path::new("in.webm"), Path::new("out.mp4")).join(" ");
         assert!(args.contains("-c:v libx264"));
         assert!(args.contains("-preset ultrafast"));
         assert!(args.contains("-crf 26"));
@@ -555,59 +514,23 @@ mod tests {
         assert!(args.contains("-pix_fmt yuv420p"));
         assert!(args.contains("+faststart"));
         assert!(args.contains("0:a:0?"), "аудио optional");
+        assert!(!args.contains("-stream_loop"), "{args}");
+        assert!(!args.contains("-fflags +genpts"), "{args}");
+        assert!(!args.contains("-t 10"), "{args}");
         assert!(args.ends_with("out.mp4"));
     }
 
     #[test]
-    fn concat_loop_count_is_finite() {
-        let args = transcode_args(Path::new("in.avi"), Path::new("out.mp4"), Some(2)).join(" ");
-        assert!(args.contains("-fflags +genpts"), "{args}");
-        assert!(args.contains("-stream_loop 2"), "{args}");
-        assert!(!args.contains("-stream_loop -1"), "{args}");
-        assert!(args.contains("-t 10"), "{args}");
-        assert_eq!(concat_repeats_for(4.0), 2);
-        assert_eq!(concat_repeats_for(2.65), 3);
-        assert_eq!(concat_repeats_for(4.666_667), 2);
-        assert_eq!(concat_repeats_for(0.0), 1);
+    fn loop_threshold_is_inclusive_1_5_seconds() {
+        assert!(loop_hint_for(Some(1.5)));
+        assert!(!loop_hint_for(Some(1.501)));
+        assert!(!loop_hint_for(Some(6.021)));
+        assert!(!loop_hint_for(None));
     }
 
     #[test]
-    fn avi_concat_proxy_completes_with_finite_loops() {
-        if !ffmpeg_available() {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("loop.avi");
-        let made = Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=160x120:rate=12:duration=3",
-                "-c:v",
-                "mpeg4",
-                "-bf",
-                "2",
-                "-q:v",
-                "5",
-            ])
-            .arg(&source)
-            .status();
-        if !made.is_ok_and(|status| status.success()) {
-            return;
-        }
-
-        let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel)
-            .unwrap()
-            .expect("прокси создан");
-        assert!(media.loop_hint, "клип 3 с зацикливается");
-        let duration = media_duration(&media.path).expect("длительность прокси");
-        assert!(duration >= 9.0, "ожидалось ~10 с, получено {duration}");
+    fn proxy_cache_version_is_bumped_to_v4() {
+        assert_eq!(VIDEO_PROXY_VERSION, "v4");
     }
 
     #[test]
@@ -763,52 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn short_source_is_concatenated_for_smooth_looping() {
-        if !ffmpeg_available() {
-            return;
-        }
-        let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("loop.webm");
-        let made = Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-            ])
-            .arg("testsrc=size=320x240:rate=12:duration=3")
-            .args(["-c:v", "libvpx-vp9", "-b:v", "200k"])
-            .arg(&source)
-            .status();
-        if !made.is_ok_and(|status| status.success()) {
-            return;
-        }
-
-        let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel)
-            .unwrap()
-            .expect("прокси создан");
-        assert!(media.loop_hint, "короткий ролик зацикливается");
-        let duration = media_duration(&media.path).expect("длительность прокси");
-        assert!(
-            duration >= 9.0,
-            "склейка должна дать ~10 с, получено {duration}"
-        );
-        assert_eq!(
-            ensure_proxy(&source, tmp.path(), &cancel)
-                .unwrap()
-                .unwrap()
-                .path,
-            media.path,
-            "повтор берётся из кэша"
-        );
-    }
-
-    #[test]
-    fn clips_up_to_two_seconds_loop_without_concatenation() {
+    fn clips_up_to_1_5_seconds_loop_directly() {
         if !ffmpeg_available() {
             return;
         }
@@ -823,9 +701,12 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
+                "testsrc=size=320x240:rate=12:duration=1.4",
+                "-c:v",
+                "libvpx-vp9",
+                "-b:v",
+                "200k",
             ])
-            .arg("testsrc=size=320x240:rate=12:duration=1.5")
-            .args(["-c:v", "libvpx-vp9", "-b:v", "200k"])
             .arg(&source)
             .status();
         if !made.is_ok_and(|status| status.success()) {
@@ -836,11 +717,51 @@ mod tests {
         let media = ensure_proxy(&source, tmp.path(), &cancel)
             .unwrap()
             .expect("прокси создан");
-        assert!(media.loop_hint, "клип до 2 с зацикливается");
+        assert!(media.loop_hint, "клип ≤ 1,5 с зацикливается");
         let duration = media_duration(&media.path).expect("длительность прокси");
         assert!(
-            duration < 4.0,
-            "клип до 2 с не должен склеиваться в 10 с, получено {duration}"
+            duration < 3.0,
+            "прокси не должен склеиваться, получено {duration}"
+        );
+    }
+
+    #[test]
+    fn clips_longer_than_1_5_seconds_play_once() {
+        if !ffmpeg_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("long.webm");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x240:rate=12:duration=2",
+                "-c:v",
+                "libvpx-vp9",
+                "-b:v",
+                "200k",
+            ])
+            .arg(&source)
+            .status();
+        if !made.is_ok_and(|status| status.success()) {
+            return;
+        }
+
+        let cancel = AtomicBool::new(false);
+        let media = ensure_proxy(&source, tmp.path(), &cancel)
+            .unwrap()
+            .expect("прокси создан");
+        assert!(!media.loop_hint, "клип 2 с не зацикливается");
+        let duration = media_duration(&media.path).expect("длительность прокси");
+        assert!(
+            (1.7..2.5).contains(&duration),
+            "прокси по длине исходника (~2 с), получено {duration}"
         );
     }
 
