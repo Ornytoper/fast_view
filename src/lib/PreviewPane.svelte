@@ -118,7 +118,7 @@
   });
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
-  const LOOP_MAX_SECONDS = 15;
+  const LOOP_MAX_SECONDS = 1.5;
 
   /// Перемотка видео стрелками ←/→ (±5 с, как в видеоплеерах). Обработчик
   /// в фазе захвата: срабатывает раньше глобального keydown списка файлов
@@ -281,14 +281,14 @@
     // событиям, а не единожды.
     const tryPlay = () => {
       if (cancelled) return;
-      // Зацикливание задаёт бэкенд: короткие ролики склеиваются в более
-      // длинный прокси и помечаются как зацикленные. Если подсказки нет
-      // (старый ответ), зацикливаем по длительности.
+      // Зацикливание задаёт бэкенд: ролики не длиннее 1,5 с помечаются
+      // как зацикленные. Если подсказки нет (старый ответ), применяем тот
+      // же порог по длительности.
       element.loop =
         mediaLoop ||
         (Number.isFinite(element.duration) &&
           element.duration > 0 &&
-          element.duration < LOOP_MAX_SECONDS);
+          element.duration <= LOOP_MAX_SECONDS);
       if (!autoplayVideo) return;
       // Linux/GStreamer: беззвучный автоплей иначе не стартует.
       // macOS WKWebView и WebView2 играют со звуком в контексте действия

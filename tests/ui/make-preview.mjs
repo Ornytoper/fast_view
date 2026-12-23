@@ -93,9 +93,9 @@ Object.assign(entries, extraDirs);
 
 const media = (url, size, loop = false) => ({ kind: "media", url, mime: "video/mp4", size, video: true, loop });
 const previews = {
-  [`${root}/formats/short.webm`]: media("/short.webm", 300000, true),
+  [`${root}/formats/short.webm`]: media("/short.webm", 300000, false),
   [`${root}/formats/clip.mp4`]: media("/mock-video.webm", 1048576),
-  [`${root}/formats/clip2.mp4`]: media("/mock-video2.webm", 2048576),
+  [`${root}/formats/clip2.mp4`]: media("/mock-video2.webm", 2048576, true),
   [`${root}/images/art.avif`]: { kind: "image", url: "/mock-poster.jpg", mime: "image/avif", size: 900000 },
   [`${root}/images/secret.zip`]: { kind: "archive", format: "zip", entries: [{ name: "a.txt", size: 5, isDir: false }], truncated: false, total: 1, mime: "application/zip", size: 5000 },
   [`${root}/formats/table.csv`]: { kind: "table", columns: ["a", "b"], rows: [["1", "2"]], truncated: false, sheet: null, mime: "text/csv", size: 52 },

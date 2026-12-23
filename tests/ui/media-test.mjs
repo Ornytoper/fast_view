@@ -282,13 +282,23 @@ check(
   JSON.stringify(cutPaths),
 );
 
-// короткий клип зацикливается, а не встаёт на паузу
+// клип длиннее 1,5 с не зацикливается и доигрывает до конца
 await (await row("short.webm")).click();
 await page.waitForTimeout(3600);
+const shortEnd = await vid().evaluate((v) => ({ loop: v.loop, ended: v.ended }));
+check(
+  "клип длиннее 1,5 с не зацикливается",
+  shortEnd.loop === false && shortEnd.ended === true,
+  JSON.stringify(shortEnd),
+);
+
+// явный loop=true от бэкенда всё равно зацикливает
+await (await row("clip2.mp4")).click();
+await page.waitForTimeout(2200);
 s = await state();
 const isLoop = await vid().evaluate((v) => v.loop);
 check(
-  "короткий клип зациклен и играет",
+  "клип с loop=true зациклен и играет",
   isLoop === true && !s.paused && s.t > 0.05,
   `loop=${isLoop} ${JSON.stringify(s)}`,
 );
