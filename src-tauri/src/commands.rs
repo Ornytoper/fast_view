@@ -1146,8 +1146,9 @@ fn transfer_paths(dest: &Path, sources: &[PathBuf], cut: bool) -> Result<Vec<Str
 }
 
 /// Проверяет источники вставки. Назначение и `is_in_current(dest)`
-/// проверяет `paste_paths`; здесь:
-/// - cut: источник в whitelist и в папке последнего Ctrl+X;
+/// проверяет `paste_into`; здесь:
+/// - cut: источник в whitelist и в папке последнего Ctrl+X (без жеста —
+///   в текущей папке);
 /// - copy: источник в whitelist или в папке последнего Ctrl+C.
 fn paste_sources(state: &AppState, paths: &[String], cut: bool) -> Result<Vec<PathBuf>, String> {
     let mut sources = Vec::new();
@@ -1519,10 +1520,13 @@ mod tests {
         state.set_current(&into);
 
         let fresh = AppState::default();
-        assert!(record_clipboard_dir(&fresh, &[], false).is_ok());
+        assert!(
+            record_clipboard_dir(&fresh, &[], false).is_ok(),
+            "пустой жест не падает без открытой папки"
+        );
         assert!(
             record_clipboard_dir(&state, &[], false).is_ok(),
-            "пустой жест не падает даже без смены current"
+            "пустой жест с открытой папкой тоже no-op"
         );
         let sources = paste_sources(&state, &paths, false).unwrap();
         assert_eq!(sources, vec![file.canonicalize().unwrap()]);
@@ -1561,9 +1565,17 @@ mod tests {
             created_second,
             vec![second.join("a.txt").to_string_lossy().into_owned()]
         );
+        // Ещё одна вставка в первую папку получает суффикс ` (1)`.
+        state.set_current(&first);
+        let created_again = paste_into(&state, &paths, &first.to_string_lossy(), false).unwrap();
+        assert_eq!(
+            created_again,
+            vec![first.join("a (1).txt").to_string_lossy().into_owned()]
+        );
         assert!(file.exists(), "источник остаётся на месте");
         assert_eq!(std::fs::read(first.join("a.txt")).unwrap(), b"copy-me");
         assert_eq!(std::fs::read(second.join("a.txt")).unwrap(), b"copy-me");
+        assert_eq!(std::fs::read(first.join("a (1).txt")).unwrap(), b"copy-me");
     }
 
     /// Назначение внутри whitelist, но не текущая папка, отклоняется
@@ -1576,13 +1588,20 @@ mod tests {
         let sibling = root.join("sibling");
         std::fs::create_dir_all(&current).unwrap();
         std::fs::create_dir_all(&sibling).unwrap();
+        let source = current.join("a.txt");
+        std::fs::write(&source, b"copy-me").unwrap();
+        let paths = vec![source.to_string_lossy().into_owned()];
 
         let state = AppState::default();
         state.allow(&root);
         state.set_current(&current);
         assert_eq!(
-            paste_into(&state, &[], sibling.to_str().unwrap(), false).unwrap_err(),
+            paste_into(&state, &paths, &sibling.to_string_lossy(), false).unwrap_err(),
             "вставлять можно только в открытую папку"
+        );
+        assert!(
+            !sibling.join("a.txt").exists(),
+            "файл в sibling не создаётся при отклонённой вставке"
         );
     }
 
@@ -1604,6 +1623,12 @@ mod tests {
         state.set_current(&from);
         state.set_cut_dir(&from);
         state.set_current(&other);
+
+        let allowed_paths = vec![allowed_file.to_string_lossy().into_owned()];
+        assert!(
+            paste_sources(&state, &allowed_paths, true).is_ok(),
+            "источник из whitelist и cut_dir проходит проверку"
+        );
 
         // Отдельный tempdir вне whitelist `root`.
         let outside_dir = tempfile::tempdir().unwrap();
