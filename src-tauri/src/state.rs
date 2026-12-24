@@ -44,6 +44,12 @@ pub struct AppState {
     network: Arc<NetworkManager>,
 }
 
+/// Канонизирует путь, если он существует: сравнения `starts_with` везде
+/// идут по каноническим путям, а macOS `TMPDIR` — симлинк `/var`.
+fn canonical_or_self(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn default_cache_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("XDG_CACHE_HOME") {
         return PathBuf::from(dir).join("fastview");
@@ -151,7 +157,7 @@ impl AppState {
 
     /// Запоминает папку, которую сейчас показывает приложение.
     pub fn set_current(&self, path: &Path) {
-        *self.current.lock().unwrap() = Some(path.to_path_buf());
+        *self.current.lock().unwrap() = Some(canonical_or_self(path));
     }
 
     pub fn current_dir(&self) -> Option<PathBuf> {
@@ -161,7 +167,7 @@ impl AppState {
     /// Фиксирует папку вырезания. Вызывается только из `cut_paths`,
     /// который заранее проверил, что она текущая и все пути в ней.
     pub fn set_cut_dir(&self, dir: &Path) {
-        *self.cut_dir.lock().unwrap() = Some(dir.to_path_buf());
+        *self.cut_dir.lock().unwrap() = Some(canonical_or_self(dir));
     }
 
     /// Перенос разрешён из папки, где файлы были вырезаны: она была
@@ -179,7 +185,7 @@ impl AppState {
     /// Фиксирует папку копирования. Вызывается только из `copy_paths`,
     /// который заранее проверил, что она текущая и все пути в ней.
     pub fn set_copy_dir(&self, dir: &Path) {
-        *self.copy_dir.lock().unwrap() = Some(dir.to_path_buf());
+        *self.copy_dir.lock().unwrap() = Some(canonical_or_self(dir));
     }
 
     /// Источник копирования разрешён, если он лежит в папке последнего
@@ -464,6 +470,28 @@ mod tests {
             "новый Ctrl+C меняет папку"
         );
         assert!(state.copy_source_allowed(&other.join("b.zip")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_canonical_current_is_matched_against_canonical_sources() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        let from = real.join("from");
+        let into = real.join("into");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&into).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        // На macOS TMPDIR — симлинк /var → /private/var: путь текущей папки
+        // может прийти неканоническим, а источники канонизируются.
+        state.set_current(&link.join("from"));
+        state.set_copy_dir(&link.join("from"));
+        assert!(state.is_in_current(&from.join("a.txt")));
+        state.set_current(&into);
+        assert!(state.copy_source_allowed(&from.join("b.txt")));
     }
 
     #[test]
