@@ -1171,6 +1171,22 @@ fn paste_sources(state: &AppState, paths: &[String], cut: bool) -> Result<Vec<Pa
     Ok(sources)
 }
 
+/// Полная проверка и выполнение вставки: назначение (`allowed_dir` +
+/// `is_in_current`), источники (`paste_sources`), затем перенос/копирование.
+fn paste_into(
+    state: &AppState,
+    paths: &[String],
+    dest_dir: &str,
+    cut: bool,
+) -> Result<Vec<String>, String> {
+    let dest = allowed_dir(state, Path::new(dest_dir))?;
+    if !state.is_in_current(&dest) {
+        return Err("вставлять можно только в открытую папку".into());
+    }
+    let sources = paste_sources(state, paths, cut)?;
+    transfer_paths(&dest, &sources, cut)
+}
+
 #[tauri::command]
 pub fn paste_paths(
     state: State<'_, AppState>,
@@ -1178,12 +1194,7 @@ pub fn paste_paths(
     dest_dir: String,
     cut: bool,
 ) -> Result<Vec<String>, String> {
-    let dest = allowed_dir(&state, Path::new(&dest_dir))?;
-    if !state.is_in_current(&dest) {
-        return Err("вставлять можно только в открытую папку".into());
-    }
-    let sources = paste_sources(&state, &paths, cut)?;
-    transfer_paths(&dest, &sources, cut)
+    paste_into(&state, &paths, &dest_dir, cut)
 }
 
 #[tauri::command]
@@ -1416,8 +1427,8 @@ mod tests {
 
     use super::{
         AppState, PrefetchClass, canonical_future_path, choose_initial_dir, cli, copy_recursive,
-        paste_sources, prefetch_class, record_clipboard_dir, sanitize_name, transfer_paths,
-        unique_target,
+        paste_into, paste_sources, prefetch_class, record_clipboard_dir, sanitize_name,
+        transfer_paths, unique_target,
     };
 
     /// Регрессия: Ctrl+C в папке без whitelist → переход в другую папку →
@@ -1487,6 +1498,134 @@ mod tests {
             "старая папка копирования больше не разрешена"
         );
         assert!(paste_sources(&state, &paths_c, false).is_ok());
+    }
+
+    /// Пустой список путей — no-op: уже зафиксированная папка копирования
+    /// не сбрасывается, и открытая папка для этого не требуется.
+    #[test]
+    fn empty_copy_gesture_preserves_copy_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        let into = tmp.path().join("into");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&into).unwrap();
+        let file = from.join("a.txt");
+        std::fs::write(&file, b"a").unwrap();
+        let paths = vec![file.to_string_lossy().into_owned()];
+
+        let state = AppState::default();
+        state.set_current(&from);
+        record_clipboard_dir(&state, &paths, false).unwrap();
+        state.set_current(&into);
+
+        let fresh = AppState::default();
+        assert!(record_clipboard_dir(&fresh, &[], false).is_ok());
+        assert!(
+            record_clipboard_dir(&state, &[], false).is_ok(),
+            "пустой жест не падает даже без смены current"
+        );
+        let sources = paste_sources(&state, &paths, false).unwrap();
+        assert_eq!(sources, vec![file.canonicalize().unwrap()]);
+    }
+
+    /// Повторная вставка одного и того же скопированного файла без нового
+    /// Ctrl+C работает и в первой, и во второй папке назначения.
+    #[test]
+    fn repeated_copy_paste_works_without_new_gesture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        let first = tmp.path().join("first");
+        let second = tmp.path().join("second");
+        for dir in [&from, &first, &second] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let file = from.join("a.txt");
+        std::fs::write(&file, b"copy-me").unwrap();
+        let paths = vec![file.to_string_lossy().into_owned()];
+
+        let state = AppState::default();
+        state.set_current(&from);
+        record_clipboard_dir(&state, &paths, false).unwrap();
+
+        state.set_current(&first);
+        let created_first = paste_into(&state, &paths, first.to_str().unwrap(), false).unwrap();
+        assert_eq!(
+            created_first,
+            vec![first.join("a.txt").to_string_lossy().into_owned()]
+        );
+
+        state.set_current(&second);
+        let created_second = paste_into(&state, &paths, second.to_str().unwrap(), false).unwrap();
+        assert_eq!(
+            created_second,
+            vec![second.join("a.txt").to_string_lossy().into_owned()]
+        );
+        assert!(file.exists(), "источник остаётся на месте");
+        assert_eq!(std::fs::read(first.join("a.txt")).unwrap(), b"copy-me");
+        assert_eq!(std::fs::read(second.join("a.txt")).unwrap(), b"copy-me");
+    }
+
+    /// Назначение внутри whitelist, но не текущая папка, отклоняется
+    /// отдельным сообщением до любых операций с файлами.
+    #[test]
+    fn paste_destination_outside_current_is_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let current = root.join("current");
+        let sibling = root.join("sibling");
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let state = AppState::default();
+        state.allow(&root);
+        state.set_current(&current);
+        assert_eq!(
+            paste_into(&state, &[], sibling.to_str().unwrap(), false).unwrap_err(),
+            "вставлять можно только в открытую папку"
+        );
+    }
+
+    /// Приоритет ошибок cut: сначала whitelist (`path outside opened folder`),
+    /// затем принадлежность папке последнего Ctrl+X.
+    #[test]
+    fn cut_source_errors_keep_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let from = root.join("from");
+        let other = root.join("other");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let allowed_file = from.join("a.txt");
+        std::fs::write(&allowed_file, b"a").unwrap();
+
+        let state = AppState::default();
+        state.allow(&root);
+        state.set_current(&from);
+        state.set_cut_dir(&from);
+        state.set_current(&other);
+
+        // Отдельный tempdir вне whitelist `root`.
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir.path().join("outside.txt");
+        std::fs::write(&outside, b"x").unwrap();
+        let outside_paths = vec![outside.to_string_lossy().into_owned()];
+        assert_eq!(
+            paste_sources(&state, &outside_paths, true).unwrap_err(),
+            "path outside opened folder",
+            "источник вне whitelist отклоняется первым"
+        );
+
+        let other_file = other.join("b.txt");
+        std::fs::write(&other_file, b"b").unwrap();
+        let wrong_cut_dir = vec![other_file.to_string_lossy().into_owned()];
+        assert_eq!(
+            paste_sources(&state, &wrong_cut_dir, true).unwrap_err(),
+            format!(
+                "{}: перемещать можно только файлы, вырезанные в открытой папке",
+                other_file.canonicalize().unwrap().display()
+            ),
+            "источник из whitelist вне cut_dir даёт сообщение о вырезании"
+        );
     }
 
     /// Селектор дисков: буквы валидные, метки не пустые.
