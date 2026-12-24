@@ -1533,9 +1533,10 @@ mod tests {
     #[test]
     fn repeated_copy_paste_works_without_new_gesture() {
         let tmp = tempfile::tempdir().unwrap();
-        let from = tmp.path().join("from");
-        let first = tmp.path().join("first");
-        let second = tmp.path().join("second");
+        let root = tmp.path().canonicalize().unwrap();
+        let from = root.join("from");
+        let first = root.join("first");
+        let second = root.join("second");
         for dir in [&from, &first, &second] {
             std::fs::create_dir_all(dir).unwrap();
         }
@@ -1548,14 +1549,14 @@ mod tests {
         record_clipboard_dir(&state, &paths, false).unwrap();
 
         state.set_current(&first);
-        let created_first = paste_into(&state, &paths, first.to_str().unwrap(), false).unwrap();
+        let created_first = paste_into(&state, &paths, &first.to_string_lossy(), false).unwrap();
         assert_eq!(
             created_first,
             vec![first.join("a.txt").to_string_lossy().into_owned()]
         );
 
         state.set_current(&second);
-        let created_second = paste_into(&state, &paths, second.to_str().unwrap(), false).unwrap();
+        let created_second = paste_into(&state, &paths, &second.to_string_lossy(), false).unwrap();
         assert_eq!(
             created_second,
             vec![second.join("a.txt").to_string_lossy().into_owned()]
