@@ -1147,8 +1147,8 @@ fn transfer_paths(dest: &Path, sources: &[PathBuf], cut: bool) -> Result<Vec<Str
 
 /// Проверяет источники вставки. Назначение и `is_in_current(dest)`
 /// проверяет `paste_into`; здесь:
-/// - cut: источник в whitelist и в папке последнего Ctrl+X (без жеста —
-///   в текущей папке);
+/// - cut: источник в whitelist или текущей папке и в папке последнего
+///   Ctrl+X (без жеста — в текущей папке);
 /// - copy: источник в whitelist или в папке последнего Ctrl+C.
 fn paste_sources(state: &AppState, paths: &[String], cut: bool) -> Result<Vec<PathBuf>, String> {
     let mut sources = Vec::new();
@@ -1533,7 +1533,8 @@ mod tests {
     }
 
     /// Повторная вставка одного и того же скопированного файла без нового
-    /// Ctrl+C работает и в первой, и во второй папке назначения.
+    /// Ctrl+C работает и в первой, и во второй папке назначения, а в той же
+    /// папке создаёт копию с суффиксом ` (1)`.
     #[test]
     fn repeated_copy_paste_works_without_new_gesture() {
         let tmp = tempfile::tempdir().unwrap();
