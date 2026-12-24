@@ -26,6 +26,11 @@ pub struct AppState {
     /// невозможно: после навигации в папку назначения текущей
     /// оказывается уже она, и источник «выпадает» из проверки.
     cut_dir: Mutex<Option<PathBuf>>,
+    /// Папка, в которой пользователь в последний раз скопировал файлы
+    /// (`Ctrl+C`). Фиксируется бэкендом в момент жеста; вставка
+    /// копирования разрешает источники из неё после перехода в папку
+    /// назначения (аналогично `cut_dir` для переноса).
+    copy_dir: Mutex<Option<PathBuf>>,
     cache: Mutex<PreviewCache>,
     cancel: Mutex<Option<Arc<AtomicBool>>>,
     prefetch_cancel: Mutex<Option<Arc<AtomicBool>>>,
@@ -57,6 +62,7 @@ impl Default for AppState {
             roots: Mutex::new(vec![cache_dir.clone()]),
             current: Mutex::new(None),
             cut_dir: Mutex::new(None),
+            copy_dir: Mutex::new(None),
             cache: Mutex::new(PreviewCache::new(CACHE_BUDGET_BYTES)),
             cancel: Mutex::new(None),
             prefetch_cancel: Mutex::new(None),
@@ -168,6 +174,22 @@ impl AppState {
             Some(dir) => path.starts_with(dir),
             None => self.is_in_current(path),
         }
+    }
+
+    /// Фиксирует папку копирования. Вызывается только из `copy_paths`,
+    /// который заранее проверил, что она текущая и все пути в ней.
+    pub fn set_copy_dir(&self, dir: &Path) {
+        *self.copy_dir.lock().unwrap() = Some(dir.to_path_buf());
+    }
+
+    /// Источник копирования разрешён, если он лежит в папке последнего
+    /// жеста `Ctrl+C`; без жеста — ложь (действует только whitelist).
+    pub fn copy_source_allowed(&self, path: &Path) -> bool {
+        self.copy_dir
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|dir| path.starts_with(dir))
     }
 
     /// Нельзя удалить открытую папку и её предков: это сломало бы текущее
@@ -407,6 +429,41 @@ mod tests {
         // Вставить скопированное из любого разрешённого корня по-прежнему
         // можно: копирование не разрушает источник.
         assert!(state.is_in_current(&into.join("z.txt")));
+    }
+
+    /// Источник копирования разрешён из папки последнего Ctrl+C, а не из
+    /// текущей: пользователь копирует в A, переходит в B и вставляет там.
+    #[test]
+    fn copy_sources_come_from_copy_dir_not_current() {
+        let state = AppState::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        let into = tmp.path().join("into");
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&into).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let copied = from.join("a.zip");
+
+        state.set_current(&from);
+        assert!(state.is_allowed(&copied));
+        assert!(!state.copy_source_allowed(&copied));
+
+        state.set_copy_dir(&from);
+        state.set_current(&into);
+        assert!(
+            !state.is_allowed(&copied),
+            "после перехода источник вне current"
+        );
+        assert!(state.copy_source_allowed(&copied));
+        assert!(!state.copy_source_allowed(&other.join("b.zip")));
+
+        state.set_copy_dir(&other);
+        assert!(
+            !state.copy_source_allowed(&copied),
+            "новый Ctrl+C меняет папку"
+        );
+        assert!(state.copy_source_allowed(&other.join("b.zip")));
     }
 
     #[test]

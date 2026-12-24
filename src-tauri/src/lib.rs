@@ -232,6 +232,7 @@ pub fn run() {
             commands::rename_path,
             commands::trash_paths,
             commands::cut_paths,
+            commands::copy_paths,
             commands::paste_paths,
             commands::clipboard_read,
             commands::clipboard_write,

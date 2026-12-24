@@ -1070,19 +1070,21 @@ pub fn trash_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(),
     }
 }
 
-/// Фиксирует жест вырезания (`Ctrl+X`): запоминает в бэкенде папку, в
-/// которой он был сделан. Вставка переноса затем разрешает источник из
-/// этой папки, даже если пользователь уже перешёл в папку назначения —
-/// иначе перенести файл в другую папку невозможно (см. `AppState`).
-#[tauri::command]
-pub fn cut_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
-    for raw in &paths {
-        let source = allowed_path(&state, Path::new(raw))?;
-        // Вырезание разрушает файл: разрешаем только в папке на экране,
-        // как раньше проверялась вставка.
+/// Фиксирует жест копирования/вырезания (`Ctrl+C`/`Ctrl+X`): запоминает
+/// в бэкенде папку, в которой он был сделан. Вставка затем разрешает
+/// источники из этой папки, даже если пользователь уже перешёл в папку
+/// назначения — иначе скопировать/перенести файл в другую папку нельзя.
+fn record_clipboard_dir(state: &AppState, paths: &[String], cut: bool) -> Result<(), String> {
+    for raw in paths {
+        let source = allowed_path(state, Path::new(raw))?;
         if !state.is_in_current(&source) {
+            let verb = if cut {
+                "вырезать"
+            } else {
+                "копировать"
+            };
             return Err(format!(
-                "{}: вырезать можно только внутри открытой папки",
+                "{}: {verb} можно только внутри открытой папки",
                 source.display()
             ));
         }
@@ -1093,8 +1095,22 @@ pub fn cut_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), S
     let current = state
         .current_dir()
         .ok_or_else(|| "нет открытой папки".to_string())?;
-    state.set_cut_dir(&current);
+    if cut {
+        state.set_cut_dir(&current);
+    } else {
+        state.set_copy_dir(&current);
+    }
     Ok(())
+}
+
+#[tauri::command]
+pub fn cut_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    record_clipboard_dir(&state, &paths, true)
+}
+
+#[tauri::command]
+pub fn copy_paths(state: State<'_, AppState>, paths: Vec<String>) -> Result<(), String> {
+    record_clipboard_dir(&state, &paths, false)
 }
 
 /// Собственно перенос/копирование: путь-назначение и источники уже
@@ -1129,6 +1145,32 @@ fn transfer_paths(dest: &Path, sources: &[PathBuf], cut: bool) -> Result<Vec<Str
     Ok(created)
 }
 
+/// Проверяет источники вставки. Назначение и `is_in_current(dest)`
+/// проверяет `paste_paths`; здесь:
+/// - cut: источник в whitelist и в папке последнего Ctrl+X;
+/// - copy: источник в whitelist или в папке последнего Ctrl+C.
+fn paste_sources(state: &AppState, paths: &[String], cut: bool) -> Result<Vec<PathBuf>, String> {
+    let mut sources = Vec::new();
+    for raw in paths {
+        let source = Path::new(raw).canonicalize().map_err(|e| e.to_string())?;
+        if cut {
+            if !state.is_allowed(&source) {
+                return Err("path outside opened folder".into());
+            }
+            if !state.cut_source_allowed(&source) {
+                return Err(format!(
+                    "{}: перемещать можно только файлы, вырезанные в открытой папке",
+                    source.display()
+                ));
+            }
+        } else if !state.is_allowed(&source) && !state.copy_source_allowed(&source) {
+            return Err("path outside opened folder".into());
+        }
+        sources.push(source);
+    }
+    Ok(sources)
+}
+
 #[tauri::command]
 pub fn paste_paths(
     state: State<'_, AppState>,
@@ -1140,23 +1182,7 @@ pub fn paste_paths(
     if !state.is_in_current(&dest) {
         return Err("вставлять можно только в открытую папку".into());
     }
-    let mut sources = Vec::new();
-
-    for raw in paths {
-        let source = allowed_path(&state, Path::new(&raw))?;
-        // Перемещение — разрушающая операция: источник обязан быть внутри
-        // папки, где пользователь вырезал файлы (жест `Ctrl+X` фиксирует
-        // её в бэкенде). Копирование только читает — достаточно членства
-        // в whitelist.
-        if cut && !state.cut_source_allowed(&source) {
-            return Err(format!(
-                "{}: перемещать можно только файлы, вырезанные в открытой папке",
-                source.display()
-            ));
-        }
-        sources.push(source);
-    }
-
+    let sources = paste_sources(&state, &paths, cut)?;
     transfer_paths(&dest, &sources, cut)
 }
 
@@ -1389,9 +1415,79 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        PrefetchClass, canonical_future_path, choose_initial_dir, cli, copy_recursive,
-        prefetch_class, sanitize_name, transfer_paths, unique_target,
+        AppState, PrefetchClass, canonical_future_path, choose_initial_dir, cli, copy_recursive,
+        paste_sources, prefetch_class, record_clipboard_dir, sanitize_name, transfer_paths,
+        unique_target,
     };
+
+    /// Регрессия: Ctrl+C в папке без whitelist → переход в другую папку →
+    /// вставка должен копировать файл, оставляя источник на месте.
+    #[test]
+    fn copy_from_previous_folder_passes_paste_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("from");
+        let into = tmp.path().join("into");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::create_dir_all(&into).unwrap();
+        let file = from.join("a.txt");
+        std::fs::write(&file, b"copy-me").unwrap();
+        let paths = vec![file.to_string_lossy().into_owned()];
+
+        let state = AppState::default();
+        state.set_current(&from);
+        record_clipboard_dir(&state, &paths, false).unwrap();
+        state.set_current(&into);
+
+        // Без жеста Ctrl+C источник вне whitelist отклоняется, как раньше.
+        let bare = AppState::default();
+        bare.set_current(&into);
+        assert_eq!(
+            paste_sources(&bare, &paths, false).unwrap_err(),
+            "path outside opened folder"
+        );
+
+        let sources = paste_sources(&state, &paths, false).unwrap();
+        let created = transfer_paths(&into, &sources, false).unwrap();
+        assert_eq!(
+            created,
+            vec![into.join("a.txt").to_string_lossy().into_owned()]
+        );
+        assert!(file.exists(), "источник остаётся на месте");
+        assert_eq!(std::fs::read(into.join("a.txt")).unwrap(), b"copy-me");
+    }
+
+    /// Новый Ctrl+C в другой папке заменяет папку копирования: старые
+    /// источники из первой папки больше не разрешены.
+    #[test]
+    fn new_copy_gesture_replaces_copy_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let c = tmp.path().join("c");
+        for dir in [&a, &b, &c] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let from_a = a.join("a.txt");
+        let from_c = c.join("c.txt");
+        std::fs::write(&from_a, b"a").unwrap();
+        std::fs::write(&from_c, b"c").unwrap();
+        let paths_a = vec![from_a.to_string_lossy().into_owned()];
+        let paths_c = vec![from_c.to_string_lossy().into_owned()];
+
+        let state = AppState::default();
+        state.set_current(&a);
+        record_clipboard_dir(&state, &paths_a, false).unwrap();
+        state.set_current(&c);
+        record_clipboard_dir(&state, &paths_c, false).unwrap();
+        state.set_current(&b);
+
+        assert_eq!(
+            paste_sources(&state, &paths_a, false).unwrap_err(),
+            "path outside opened folder",
+            "старая папка копирования больше не разрешена"
+        );
+        assert!(paste_sources(&state, &paths_c, false).is_ok());
+    }
 
     /// Селектор дисков: буквы валидные, метки не пустые.
     #[cfg(target_os = "windows")]
