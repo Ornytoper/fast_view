@@ -567,6 +567,39 @@ check(
   `${pageDownIndex} -> ${pageUpIndex}`,
 );
 
+// копирование из другой папки: Ctrl+C фиксируется в бэкенде, а вставка
+// после перехода в другую папку передаёт исходный путь и новую папку
+await (await row("tone.mp3")).click();
+await page.keyboard.press("Control+c");
+await page.waitForTimeout(250);
+const copiedPaths = await page.evaluate(() => window.__copy ?? []);
+check(
+  "Ctrl+C фиксирует копирование в бэкенде",
+  copiedPaths.length === 1 && copiedPaths[0].includes("tone.mp3"),
+  JSON.stringify(copiedPaths),
+);
+await page.keyboard.press("Backspace");
+await page.waitForTimeout(500);
+await (await row("images")).locator("button.folder-toggle").click();
+await page.waitForTimeout(500);
+await page.keyboard.press("Control+v");
+await page.waitForTimeout(400);
+const pastedCopy = await page.evaluate(() => window.__pasted ?? null);
+check(
+  "скопированный файл вставляется после перехода в другую папку",
+  pastedCopy !== null &&
+    pastedCopy.cut === false &&
+    pastedCopy.paths.length === 1 &&
+    pastedCopy.paths[0].includes("tone.mp3") &&
+    pastedCopy.destDir.includes("images"),
+  JSON.stringify(pastedCopy),
+);
+check(
+  "после вставки показано уведомление",
+  (await page.locator(".notice").innerText()).includes("1"),
+  await page.locator(".notice").innerText(),
+);
+
 console.log("page errors:", errors.length ? errors : "none");
 await browser.close();
 server.close();

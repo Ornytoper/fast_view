@@ -169,7 +169,8 @@ const stub = `
       if (cmd === "rename_path") return args.path.replace(/[^/]+$/, args.newName);
       if (cmd === "trash_paths") { window.__trashed = args.paths; return null; }
       if (cmd === "cut_paths") { window.__cut = args.paths; return null; }
-      if (cmd === "paste_paths") return args.paths;
+      if (cmd === "copy_paths") { window.__copy = args.paths; return null; }
+      if (cmd === "paste_paths") { window.__pasted = args; return args.paths; }
       if (cmd === "network_supported_schemes") return ["smb"];
       if (cmd === "network_discover") return [
         { name: "Demo NAS", scheme: "smb", url: "smb://demo.local/" },

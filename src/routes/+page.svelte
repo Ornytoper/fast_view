@@ -15,6 +15,7 @@
     bootstrap,
     clipboardRead,
     clipboardWrite,
+    copyPaths,
     createDir,
     cutPaths,
     extractArchive,
@@ -1350,16 +1351,14 @@
     if (!entries.length) return;
     const paths = entries.map((entry) => entry.path);
     clipboard = { paths, cut };
-    // Папку вырезания фиксирует бэкенд: вставка переноса затем работает
-    // и после перехода в папку назначения, а не только там, где вырезали.
-    if (cut) {
-      try {
-        await cutPaths(paths);
-      } catch (error) {
-        clipboard = null;
-        showNotice(String(error));
-        return;
-      }
+    // Папку копирования/вырезания фиксирует бэкенд: вставка затем работает
+    // и после перехода в папку назначения, а не только там, где выбрали.
+    try {
+      await (cut ? cutPaths(paths) : copyPaths(paths));
+    } catch (error) {
+      clipboard = null;
+      showNotice(String(error));
+      return;
     }
     showNotice(
       entries.length === 1

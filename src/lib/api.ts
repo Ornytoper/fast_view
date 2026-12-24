@@ -61,6 +61,10 @@ export const trashPaths = (paths: string[]) =>
 /// вставке переноса, даже если пользователь уже перешёл в другую папку.
 export const cutPaths = (paths: string[]) =>
   invoke<void>("cut_paths", { paths });
+/// Жест копирования бэкенд запоминает сам: папку копирования он проверит
+/// при вставке, даже если пользователь уже перешёл в другую папку.
+export const copyPaths = (paths: string[]) =>
+  invoke<void>("copy_paths", { paths });
 export const pastePaths = (paths: string[], destDir: string, cut: boolean) =>
   invoke<string[]>("paste_paths", { paths, destDir, cut });
 /// Буфер обмена через бэкенд: клик по нативному меню macOS — не жест
