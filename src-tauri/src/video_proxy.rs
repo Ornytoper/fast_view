@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use crate::media_tools;
 use crate::network::process;
 use crate::office::file_key;
 
@@ -35,7 +36,7 @@ pub struct ProxyMedia {
 
 /// Длительность медиафайла через ffprobe (если он установлен).
 pub fn media_duration(path: &Path) -> Option<f64> {
-    let mut command = Command::new("ffprobe");
+    let mut command = Command::new(media_tools::ffprobe_program()?);
     command.args([
         "-v",
         "error",
@@ -97,7 +98,7 @@ pub fn ensure_audio_proxy(
     cache_dir: &Path,
     cancel: &AtomicBool,
 ) -> Result<Option<PathBuf>, String> {
-    if !needs_audio_proxy(source) || !ffmpeg_available() {
+    if !needs_audio_proxy(source) || media_tools::ffmpeg_program().is_none() {
         return Ok(None);
     }
     if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
@@ -121,7 +122,10 @@ pub fn ensure_audio_proxy(
     }
 
     let partial = dir.join(format!("{key}.part.mp3"));
-    let mut child = Command::new("ffmpeg")
+    let Some(ffmpeg) = media_tools::ffmpeg_program() else {
+        return Ok(None);
+    };
+    let mut child = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(source)
         .args(["-vn", "-c:a", "libmp3lame", "-q:a", "4"])
@@ -169,7 +173,7 @@ pub fn needs_image_proxy(path: &Path) -> bool {
 
 /// PNG-копия картинки для показа в WebKit (кэшируется по пути и mtime).
 pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<PathBuf>, String> {
-    if !needs_image_proxy(source) || !ffmpeg_available() {
+    if !needs_image_proxy(source) || media_tools::ffmpeg_program().is_none() {
         return Ok(None);
     }
 
@@ -188,7 +192,10 @@ pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<Path
 
     let partial = dir.join(format!("{key}.part.png"));
     let _ = fs::remove_file(&partial);
-    let mut child = Command::new("ffmpeg")
+    let Some(ffmpeg) = media_tools::ffmpeg_program() else {
+        return Ok(None);
+    };
+    let mut child = Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
         .arg(source)
         .args(["-frames:v", "1", "-an"])
@@ -223,16 +230,7 @@ pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<Path
 }
 
 pub fn ffmpeg_available() -> bool {
-    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
-        let mut command = Command::new("ffmpeg");
-        command.arg("-version");
-        command.stdout(Stdio::null());
-        command.stderr(Stdio::null());
-        process::run(&mut command, QUICK_PROBE_TIMEOUT)
-            .ok()
-            .is_some_and(|run| !run.timed_out && run.output.status.success())
-    })
+    media_tools::ffmpeg_program().is_some()
 }
 
 fn loop_hint_for(duration: Option<f64>) -> bool {
@@ -337,7 +335,10 @@ pub fn ensure_proxy(
     }
 
     let partial = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.part.mp4"));
-    let mut child = Command::new("ffmpeg")
+    let Some(ffmpeg) = media_tools::ffmpeg_program() else {
+        return Ok(None);
+    };
+    let mut child = Command::new(ffmpeg)
         .args(transcode_args(source, &partial))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -379,9 +380,9 @@ pub fn ensure_proxy(
 /// показывает его вместо чёрного прямоугольника. Ошибки не фатальны —
 /// вызывающая сторона просто остаётся без постера.
 pub fn ensure_poster(source: &Path, cache_dir: &Path) -> Result<Option<PathBuf>, String> {
-    if !ffmpeg_available() {
+    let Some(ffmpeg) = media_tools::ffmpeg_program() else {
         return Ok(None);
-    }
+    };
 
     let dir = cache_dir.join("video").join("posters");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -396,7 +397,7 @@ pub fn ensure_poster(source: &Path, cache_dir: &Path) -> Result<Option<PathBuf>,
     // самый первый — так короткие клипы тоже получают подложку.
     for seek in ["0.5", "0"] {
         let _ = fs::remove_file(&partial);
-        let mut child = Command::new("ffmpeg")
+        let mut child = Command::new(ffmpeg)
             .args([
                 "-hide_banner",
                 "-loglevel",

@@ -487,12 +487,12 @@ fn thumbnail_in_process(path: &Path, size: u32) -> Option<Vec<u8>> {
 /// Запасной путь для форматов, которые `image` не декодирует (AVIF, TIFF):
 /// уменьшенный PNG отдаёт ffmpeg.
 fn thumbnail_ffmpeg(path: &Path, size: u32) -> Option<Vec<u8>> {
-    if !crate::video_proxy::ffmpeg_available() {
+    let Some(ffmpeg) = crate::media_tools::ffmpeg_program() else {
         return None;
-    }
+    };
 
     let filter = format!("scale={size}:{size}:force_original_aspect_ratio=decrease");
-    let output = std::process::Command::new("ffmpeg")
+    let output = std::process::Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
         .arg(path)
         .args([

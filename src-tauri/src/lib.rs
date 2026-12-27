@@ -3,6 +3,7 @@ mod commands;
 mod dbus;
 mod keys;
 mod media_server;
+mod media_tools;
 mod network;
 mod office;
 mod protocol;
