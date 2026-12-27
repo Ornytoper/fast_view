@@ -14,6 +14,7 @@
 
     node tests/ui/make-preview.mjs     # собрать стенд в tests/ui/.site
     node tests/ui/media-test.mjs       # видео, навигация, диалоги
+    node tests/ui/media-unavailable-test.mjs  # ошибка подготовки видео
     node tests/ui/unity-test.mjs       # Unity-архивы
     node tests/ui/page-keys-test.mjs   # PgUp/PgDn из поиска/видео/iframe
 
@@ -29,6 +30,7 @@
 (Shift/Ctrl/Ctrl+A), корзина, диалоги (удаление/распаковка/пароль),
 прогресс распаковки, поиск с дебаунсом, AVIF-перекодирование,
 сохранение последней папки, PgUp/PgDn при фокусе в поиске, на нативных
-контролах видео и внутри HTML-iframe.
+контролах видео и внутри HTML-iframe, а также состояние недоступного видео
+с объяснением, скрытием старого ролика и открытием файла системным приложением.
 
 Сайт пишется в `tests/ui/.site` (в git не попадает).

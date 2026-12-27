@@ -61,14 +61,14 @@ Addressables-бандлы с неизвестной версией), шрифт�
 
 macOS (Apple Silicon или Intel):
 
-    brew install node rust ffmpeg   # ffmpeg нужен для видео-превью webm
+    brew install node rust ffmpeg   # ffmpeg нужен для подготовки видео (MKV/WebM и др.)
     npm install
     npm run tauri build             # .app и .dmg в target/release/bundle
 
 Windows:
 
     # Node.js LTS, Rust (MSVC toolchain), VS Build Tools
-    # ffmpeg.exe в PATH — для видео-превью webm
+    # ffmpeg.exe в PATH — для подготовки видео (MKV/WebM и др.)
     npm install
     npm run tauri build             # NSIS-установщик в target/release/bundle
 
@@ -252,8 +252,15 @@ refused». Для такого запуска нужен `npm run tauri dev`; st
   (`libx264 -preset ultrafast -crf 26`, ограничение 1080p, аудио AAC,
   `+faststart`) и отдаёт плееру готовый MP4. Кэш ограничен 512 МБ, старые
   прокси вытесняются.
-  Без `ffmpeg` или для файлов больше 256 МБ играется исходный файл, как
-  раньше. Транскод отменяется, если пользователь ушёл к другому файлу.
+  `ffmpeg` и `ffprobe` ищутся в `PATH`; на macOS после `PATH` проверяются
+  `/opt/homebrew/bin` и `/usr/local/bin`, поэтому запуск `.app` из Finder не
+  требует настройки `PATH`. Без `ffprobe` видео всё равно перекодируется, но
+  подсказка зацикливания недоступна.
+  MP4 воспроизводится напрямую и без `ffmpeg`. Если для файла не-MP4 не
+  удалось подготовить прокси (нет `ffmpeg`, файл больше 256 МБ или `ffmpeg`
+  завершился ошибкой), исходный контейнер не передаётся плееру как успешный
+  результат: панель показывает причину и кнопку «Открыть в системе».
+  Транскод отменяется, если пользователь ушёл к другому файлу.
 - Аудио: mp3/m4a/aac/wav/flac играются нативно, всё остальное — через
   MP3-прокси (`~/.cache/fastview/audio`, лимит 256 МБ): ogg/opus не
   декодирует WKWebView на macOS, wma/ape/aiff/dsf/ac3 и прочую экзотику

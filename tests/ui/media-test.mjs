@@ -31,7 +31,10 @@ const browser = await chromium.launch({ executablePath: chromePath, headless: tr
 const page = await browser.newPage({ viewport: { width: 1200, height: 780 } });
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
-function check(label, ok, extra = "") { const line = `${ok ? "OK  " : "FAIL"}  ${label}${extra ? " — " + extra : ""}`; console.log(line); }
+function check(label, ok, extra = "") {
+  console.log(`${ok ? "OK  " : "FAIL"}  ${label}${extra ? " — " + extra : ""}`);
+  if (!ok) process.exitCode = 1;
+}
 
 async function row(name) {
   const rows = page.locator(".row");
@@ -136,12 +139,16 @@ const headerAfter = await headerBox();
 // На Linux/WebKitGTK первое присвоение loop обязано быть true (старт в
 // обход сломанного on-disk buffering), иначе видео уходит в паузу
 // буферизации на старте; настоящая политика применяется после старта.
-const loopTrace = await page.evaluate(() => window.__loopTrace || []);
-check(
-  "на Linux плеер стартует с loop=true",
-  loopTrace.length > 0 && loopTrace[0] === true,
-  JSON.stringify(loopTrace.slice(0, 6)),
-);
+const userAgent = await page.evaluate(() => navigator.userAgent);
+const macAutoplay = /Macintosh/.test(userAgent);
+if (/Linux/.test(userAgent) && !macAutoplay) {
+  const loopTrace = await page.evaluate(() => window.__loopTrace || []);
+  check(
+    "на Linux плеер стартует с loop=true",
+    loopTrace.length > 0 && loopTrace[0] === true,
+    JSON.stringify(loopTrace.slice(0, 6)),
+  );
+}
 check(
   "тулбар не сдвигается при открытии панели",
   Math.abs(headerBefore.x - headerAfter.x) < 0.5 &&
@@ -152,9 +159,6 @@ await page.screenshot({ path: path.join(here, "layout-preview.png") });
 let s = await state();
 // На macOS (и в Chrome на Mac) автоплей запускается со звуком —
 // см. fix "play videos with sound on macOS and Windows".
-const macAutoplay = /Macintosh/.test(
-  await page.evaluate(() => navigator.userAgent),
-);
 check(
   "клик: первое видео играет",
   s.t > 0.1 && s.ready >= 2 && s.muted === !macAutoplay,
