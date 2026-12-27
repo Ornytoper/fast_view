@@ -96,8 +96,18 @@ static IMAGE_LOCK: Mutex<()> = Mutex::new(());
 
 /// WebKit на этой конфигурации стабильнее играет H.264/MP4, чем VP9/WebM,
 /// поэтому всё видео, кроме уже готового MP4, проигрывается через прокси.
+///
+/// Исключение — Windows: webview там WebView2 (Chromium), VP8/VP9 в webm
+/// он декодирует сам. Транскод через ffmpeg нужен только WebKit, поэтому
+/// на Windows webm играется напрямую — в том числе без установленного
+/// ffmpeg (регрессия 1.23.14: без ffmpeg прокси недоступен и webm
+/// переставал открываться вовсе).
 pub fn needs_proxy(path: &Path) -> bool {
-    fastview_core::classify::extension(path).is_some_and(|ext| ext != "mp4")
+    let ext = fastview_core::classify::extension(path);
+    if cfg!(windows) && ext.as_deref() == Some("webm") {
+        return false;
+    }
+    ext.is_some_and(|ext| ext != "mp4")
 }
 
 /// Форматы, которые webview играет нативно на всех трёх платформах
@@ -600,8 +610,18 @@ mod tests {
     #[test]
     fn mp4_sources_are_played_directly() {
         assert!(!needs_proxy(Path::new("clip.mp4")));
-        assert!(needs_proxy(Path::new("clip.webm")));
+        // На Windows WebView2 декодирует webm сам, прокси не нужен.
+        assert_eq!(needs_proxy(Path::new("clip.webm")), !cfg!(windows));
         assert!(needs_proxy(Path::new("clip.mkv")));
+    }
+
+    #[test]
+    fn webm_sources_are_played_directly_on_windows() {
+        if cfg!(windows) {
+            assert!(!needs_proxy(Path::new("clip.webm")));
+        } else {
+            assert!(needs_proxy(Path::new("clip.webm")));
+        }
     }
 
     #[test]
@@ -616,6 +636,32 @@ mod tests {
 
         let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
             .expect("MP4 не требует транскодирования");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Ready(ProxyMedia {
+                path: source,
+                loop_hint: false,
+            })
+        );
+    }
+
+    #[test]
+    fn webm_plays_directly_without_media_tools_on_windows() {
+        if !cfg!(windows) {
+            // На WebKit webm требует прокси: там без ffmpeg — недоступно.
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.webm");
+        fs::write(&source, b"not decoded in this unit test").unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("webm открывается и без ffmpeg");
 
         assert_eq!(
             outcome,
@@ -842,7 +888,7 @@ mod tests {
     #[test]
     fn big_sources_are_played_directly() {
         let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("movie.webm");
+        let source = tmp.path().join("movie.mkv");
         fs::write(&source, b"x").unwrap();
         // Небольшой файл проходит порог, значит нужен прокси.
         assert!(fs::metadata(&source).unwrap().len() <= MAX_SOURCE_BYTES);

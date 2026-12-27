@@ -1894,11 +1894,23 @@ mod tests {
         std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
         assert_eq!(prefetch_class(&png), Some(PrefetchClass::Render));
 
-        for name in ["clip.avi", "clip.webm"] {
+        for name in ["clip.avi", "clip.mkv"] {
             let path = tmp.path().join(name);
             std::fs::write(&path, b"RIFF").unwrap();
             assert_eq!(prefetch_class(&path), Some(PrefetchClass::Video), "{name}");
         }
+
+        // webm проксируется только там, где webview не декодирует его сам.
+        let webm = tmp.path().join("clip.webm");
+        std::fs::write(&webm, b"RIFF").unwrap();
+        assert_eq!(
+            prefetch_class(&webm),
+            if cfg!(windows) {
+                None
+            } else {
+                Some(PrefetchClass::Video)
+            }
+        );
 
         for name in ["doc.docx", "movie.mp4", "archive.zip", "font.ttf"] {
             let path = tmp.path().join(name);
