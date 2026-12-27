@@ -53,6 +53,44 @@ await page.evaluate(() => localStorage.clear());
 await page.reload({ waitUntil: "networkidle" });
 await page.waitForSelector(".row");
 
+await page.evaluate(() => {
+  const original = window.__TAURI_INTERNALS__.invoke;
+  window.__rejectOpen = false;
+  window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+    if (command === "list_dir" && args.path.endsWith("/formats")) {
+      const entries = await original(command, args);
+      return [
+        ...entries,
+        {
+          name: "sample.mkv",
+          path: `${args.path}/sample.mkv`,
+          isDir: false,
+          size: 300000,
+          modifiedMs: 1732000000000,
+          ext: "mkv",
+          hasSubdirs: false,
+        },
+      ];
+    }
+    if (command === "preview" && args.path.endsWith("sample.mkv")) {
+      return {
+        kind: "mediaUnavailable",
+        mime: "video/x-matroska",
+        size: 300000,
+        reason: "ffmpeg_missing",
+      };
+    }
+    if (
+      command === "open_external" &&
+      args.path.endsWith("sample.mkv") &&
+      window.__rejectOpen
+    ) {
+      throw new Error("open failed");
+    }
+    return original(command, args);
+  };
+});
+
 const row = async (name) => {
   const rows = page.locator(".row");
   for (let index = 0; index < (await rows.count()); index++) {
@@ -71,22 +109,7 @@ const before = await page
   .evaluate((video) => ({ t: video.currentTime, paused: video.paused }));
 check("до ошибки видео играет", before.t > 0.1 && !before.paused, JSON.stringify(before));
 
-await page.evaluate(() => {
-  const original = window.__TAURI_INTERNALS__.invoke;
-  window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
-    if (command === "preview" && args.path.endsWith("short.webm")) {
-      return {
-        kind: "mediaUnavailable",
-        mime: "video/x-matroska",
-        size: 300000,
-        reason: "ffmpeg_missing",
-      };
-    }
-    return original(command, args);
-  };
-});
-
-await (await row("short.webm")).click();
+await (await row("sample.mkv")).click();
 await page.waitForSelector(".preview .unavailable");
 await page.waitForTimeout(650);
 const title = await page.locator(".preview > header .name").innerText();
@@ -100,8 +123,9 @@ const stale = await page
 const posterCount = await page.locator(".preview .media-poster").count();
 check(
   "недоступный MKV показывает объяснение и кнопку",
-  title === "short.webm" &&
+  title === "sample.mkv" &&
     message.includes("ffmpeg") &&
+    message.includes("video/x-matroska") &&
     message.includes(
       (await page.evaluate(() => navigator.language)).toLowerCase().startsWith("ru")
         ? "Открыть в системе"
@@ -115,13 +139,31 @@ check(
   `hidden=${holderHidden} video=${JSON.stringify(stale)} posters=${posterCount}`,
 );
 
+await page.evaluate(() => {
+  window.__rejectOpen = true;
+});
+await page.locator(".preview .unavailable button").click();
+await page.waitForSelector(".notice");
+await page.waitForTimeout(200);
+const openError = await page.locator(".notice").innerText();
+const paneStillVisible = await page.locator(".preview").isVisible();
+const explanationStillVisible = await page.locator(".preview .unavailable").isVisible();
+check(
+  "ошибка открытия в системе не скрывает объяснение и кнопку",
+  openError.includes("open failed") && paneStillVisible && explanationStillVisible,
+  `notice=${openError} pane=${paneStillVisible} unavailable=${explanationStillVisible}`,
+);
+
+await page.evaluate(() => {
+  window.__rejectOpen = false;
+});
 await page.locator(".preview .unavailable button").click();
 await page.waitForTimeout(400);
 const opened = await page.evaluate(() => window.__opened ?? null);
 const paneVisible = await page.locator(".preview").isVisible();
 check(
   "кнопка открывает файл системным приложением и закрывает превью",
-  typeof opened === "string" && opened.endsWith("short.webm") && !paneVisible,
+  typeof opened === "string" && opened.endsWith("sample.mkv") && !paneVisible,
   `opened=${opened} pane=${paneVisible}`,
 );
 check("нет ошибок страницы", errors.length === 0, errors.join("; "));

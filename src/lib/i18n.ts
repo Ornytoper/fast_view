@@ -73,6 +73,8 @@ const ru: Dictionary = {
     "Не удалось воспроизвести видео: не найден ffmpeg. Установите его или откройте файл в системном приложении.",
   videoSourceTooLarge:
     "Это видео больше 256 МБ и не может быть подготовлено для встроенного плеера. Откройте его в системном приложении.",
+  videoSourceUnavailable:
+    "Не удалось прочитать видеофайл: возможно, он перемещён или удалён. Попробуйте обновить список файлов.",
   videoTranscodeFailed:
     "Не удалось подготовить видео для встроенного плеера. Откройте его в системном приложении.",
   cancel: "Отмена",
@@ -184,6 +186,8 @@ const en: Dictionary = {
     "Could not play this video: ffmpeg was not found. Install it, or open the file in a system application.",
   videoSourceTooLarge:
     "This video is larger than 256 MB and cannot be prepared for the built-in player. Open it in a system application.",
+  videoSourceUnavailable:
+    "Could not read this video file. It may have been moved or deleted. Refresh the file list and try again.",
   videoTranscodeFailed:
     "Could not prepare this video for the built-in player. Open it in a system application.",
   cancel: "Cancel",

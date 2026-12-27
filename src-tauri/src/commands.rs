@@ -291,6 +291,7 @@ pub enum PreviewPayload {
 pub enum MediaUnavailableReason {
     FfmpegMissing,
     SourceTooLarge,
+    SourceUnavailable,
     TranscodeFailed,
 }
 
@@ -301,6 +302,7 @@ impl From<video_proxy::ProxyUnavailableReason> for MediaUnavailableReason {
         match reason {
             Proxy::FfmpegMissing => Self::FfmpegMissing,
             Proxy::SourceTooLarge => Self::SourceTooLarge,
+            Proxy::SourceUnavailable => Self::SourceUnavailable,
         }
     }
 }
@@ -330,6 +332,16 @@ fn video_playback(
             ))
         }
     }
+}
+
+fn video_playback_after(
+    result: Result<video_proxy::ProxyOutcome, String>,
+    cancel: &AtomicBool,
+) -> Result<VideoPlayback, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    video_playback(result)
 }
 
 #[tauri::command]
@@ -461,13 +473,14 @@ async fn finish_media(
 
     let source_path = source.to_path_buf();
     let cache_dir = state.cache_dir().to_path_buf();
+    let task_cancel = cancel.clone();
     let proxy = tauri::async_runtime::spawn_blocking(move || {
-        video_proxy::ensure_proxy(&source_path, &cache_dir, &cancel)
+        video_proxy::ensure_proxy(&source_path, &cache_dir, &task_cancel)
     })
     .await
     .map_err(|e| e.to_string())?;
 
-    let (target, loop_hint) = match video_playback(proxy)? {
+    let (target, loop_hint) = match video_playback_after(proxy, &cancel)? {
         VideoPlayback::Play { path, loop_hint } => (path, loop_hint),
         VideoPlayback::Unavailable(reason) => {
             crate::debug_log(&format!("video unavailable: {reason:?}"));
@@ -1480,6 +1493,7 @@ mod tests {
         AppState, MediaUnavailableReason, PrefetchClass, VideoPlayback, canonical_future_path,
         choose_initial_dir, cli, copy_recursive, paste_into, paste_sources, prefetch_class,
         record_clipboard_dir, sanitize_name, transfer_paths, unique_target, video_playback,
+        video_playback_after,
     };
     use crate::video_proxy::{ProxyMedia, ProxyOutcome, ProxyUnavailableReason};
 
@@ -1530,6 +1544,20 @@ mod tests {
     fn cancelled_video_preparation_is_not_a_playback_error() {
         assert_eq!(
             video_playback(Err("cancelled".into())).unwrap_err(),
+            "cancelled"
+        );
+    }
+
+    #[test]
+    fn stale_async_preparation_result_is_cancelled() {
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let result = Ok(ProxyOutcome::Ready(ProxyMedia {
+            path: "/cache/v4-clip.mp4".into(),
+            loop_hint: false,
+        }));
+
+        assert_eq!(
+            video_playback_after(result, &cancel).unwrap_err(),
             "cancelled"
         );
     }

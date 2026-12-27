@@ -89,6 +89,7 @@ export type MediaPreview = {
 export type MediaUnavailableReason =
   | "ffmpeg_missing"
   | "source_too_large"
+  | "source_unavailable"
   | "transcode_failed";
 
 export type MediaUnavailablePreview = {

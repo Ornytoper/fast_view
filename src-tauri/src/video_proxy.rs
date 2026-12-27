@@ -21,7 +21,7 @@ const QUICK_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 /// Версия схемы видео-прокси: старые файлы с другими параметрами
 /// перекодирования не должны переиспользоваться после обновления.
-const VIDEO_PROXY_VERSION: &str = "v4";
+const VIDEO_PROXY_VERSION: &str = "v5";
 /// Зацикливаются только ролики не длиннее этого порога (типичные
 /// арт-лупы в играх); всё длиннее проигрывается один раз.
 const LOOP_THRESHOLD_SECONDS: f64 = 1.5;
@@ -38,6 +38,7 @@ pub struct ProxyMedia {
 pub enum ProxyUnavailableReason {
     FfmpegMissing,
     SourceTooLarge,
+    SourceUnavailable,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -301,6 +302,56 @@ fn touch(path: &Path) {
     }
 }
 
+fn completion_marker(target: &Path) -> PathBuf {
+    target.with_extension("complete")
+}
+
+/// Маркер пишется после успешного выхода ffmpeg и переименования прокси.
+/// Размер цели защищает от повторного использования обрезанного файла.
+fn write_proxy_completion(target: &Path, loop_hint: bool) -> Result<(), String> {
+    let meta = fs::metadata(target).map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err("прокси пуст или не является файлом".into());
+    }
+    let body = format!("{}\n{}", meta.len(), u8::from(loop_hint));
+    fs::write(completion_marker(target), body).map_err(|error| error.to_string())
+}
+
+fn completed_proxy_loop_hint(target: &Path) -> Option<bool> {
+    let meta = fs::metadata(target).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let body = fs::read_to_string(completion_marker(target)).ok()?;
+    let mut lines = body.lines();
+    let recorded_len = lines.next()?.trim().parse::<u64>().ok()?;
+    let loop_hint = lines.next()?.trim().parse::<u8>().ok()?;
+    if recorded_len != meta.len() || lines.next().is_some() {
+        return None;
+    }
+    match loop_hint {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn is_completed_proxy(target: &Path) -> bool {
+    completed_proxy_loop_hint(target).is_some()
+}
+
+fn discard_incomplete_proxy(target: &Path) -> Result<(), String> {
+    for path in [target.to_path_buf(), completion_marker(target)] {
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
 /// Возвращает готовый прокси либо причину, по которой его нельзя подготовить.
 pub fn ensure_proxy(
     source: &Path,
@@ -325,26 +376,17 @@ fn ensure_proxy_with(
         }));
     }
 
-    let Some(ffmpeg) = tools.ffmpeg.as_deref() else {
+    let Ok(source_meta) = fs::metadata(source) else {
         return Ok(ProxyOutcome::Unavailable(
-            ProxyUnavailableReason::FfmpegMissing,
+            ProxyUnavailableReason::SourceUnavailable,
         ));
     };
-    if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
-        return Ok(ProxyOutcome::Unavailable(
-            ProxyUnavailableReason::SourceTooLarge,
-        ));
-    }
-
-    // Зацикливаются только короткие ролики не длиннее 1,5 с; остальные
-    // проигрываются один раз и останавливаются на последнем кадре.
-    let loop_hint = loop_hint_for(media_duration_with(source, tools));
 
     let dir = cache_dir.join("video");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let key = file_key(source);
     let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.mp4"));
-    if target.exists() {
+    if let Some(loop_hint) = completed_proxy_loop_hint(&target) {
         touch(&target);
         return Ok(ProxyOutcome::Ready(ProxyMedia {
             path: target,
@@ -353,13 +395,29 @@ fn ensure_proxy_with(
     }
 
     let _guard = TRANSCODE_LOCK.lock().map_err(|e| e.to_string())?;
-    if target.exists() {
+    if let Some(loop_hint) = completed_proxy_loop_hint(&target) {
         touch(&target);
         return Ok(ProxyOutcome::Ready(ProxyMedia {
             path: target,
             loop_hint,
         }));
     }
+    discard_incomplete_proxy(&target)?;
+
+    let Some(ffmpeg) = tools.ffmpeg.as_deref() else {
+        return Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::FfmpegMissing,
+        ));
+    };
+    if source_meta.len() > MAX_SOURCE_BYTES {
+        return Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::SourceTooLarge,
+        ));
+    }
+
+    // Зацикливаются только короткие ролики не длиннее 1,5 с; остальные
+    // проигрываются один раз и останавливаются на последнем кадре.
+    let loop_hint = loop_hint_for(media_duration_with(source, tools));
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".into());
     }
@@ -382,7 +440,22 @@ fn ensure_proxy_with(
         }
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) if status.success() => {
+                let output_ready =
+                    fs::metadata(&partial).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+                if !output_ready {
+                    let _ = fs::remove_file(&partial);
+                    return Err("ffmpeg завершился успешно, но не создал прокси".into());
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = fs::remove_file(&partial);
+                    return Err("cancelled".into());
+                }
                 fs::rename(&partial, &target).map_err(|e| e.to_string())?;
+                if let Err(error) = write_proxy_completion(&target, loop_hint) {
+                    let _ = fs::remove_file(&target);
+                    let _ = fs::remove_file(completion_marker(&target));
+                    return Err(format!("не удалось завершить запись прокси: {error}"));
+                }
                 evict(&dir, MAX_CACHE_BYTES, &target);
                 return Ok(ProxyOutcome::Ready(ProxyMedia {
                     path: target,
@@ -483,7 +556,7 @@ fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
         .filter_map(|entry| {
             let path = entry.path();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            if name.contains(".part.") {
+            if name.contains(".part.") || name.ends_with(".complete") {
                 return None;
             }
             let meta = entry.metadata().ok()?;
@@ -506,6 +579,7 @@ fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
             continue;
         }
         if fs::remove_file(&path).is_ok() {
+            let _ = fs::remove_file(completion_marker(&path));
             total -= size;
         }
     }
@@ -594,6 +668,178 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_source_metadata_is_reported_explicitly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("missing.mkv");
+        let tools = media_tools::MediaTools {
+            ffmpeg: Some("/not/executed/ffmpeg".into()),
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("пропавший исходник — не отмена");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Unavailable(ProxyUnavailableReason::SourceUnavailable)
+        );
+    }
+
+    #[test]
+    fn completed_proxy_is_reused_without_ffmpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mkv");
+        fs::write(&source, b"matroska bytes").unwrap();
+        let dir = tmp.path().join("video");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
+        fs::write(&target, b"proxy bytes").unwrap();
+        write_proxy_completion(&target, false).unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("готовая запись кэша не требует отмены");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Ready(ProxyMedia {
+                path: target,
+                loop_hint: false,
+            })
+        );
+    }
+
+    #[test]
+    fn unmarked_target_is_not_reused_without_ffmpeg() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mkv");
+        fs::write(&source, b"matroska bytes").unwrap();
+        let dir = tmp.path().join("video");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
+        fs::write(
+            &target,
+            b"valid MP4 container header but no completion proof",
+        )
+        .unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("незавершённый кэш — не отмена");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Unavailable(ProxyUnavailableReason::FfmpegMissing)
+        );
+    }
+
+    #[test]
+    fn truncated_target_no_longer_matches_its_completion_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("proxy.mp4");
+        fs::write(&target, b"complete proxy bytes").unwrap();
+        write_proxy_completion(&target, false).unwrap();
+        assert!(is_completed_proxy(&target));
+
+        fs::write(&target, b"partial").unwrap();
+
+        assert!(!is_completed_proxy(&target));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unmarked_target_is_regenerated_before_being_returned() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mkv");
+        fs::write(&source, b"matroska bytes").unwrap();
+        let dir = tmp.path().join("video");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
+        fs::write(&target, b"stale unmarked target").unwrap();
+
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("ffmpeg");
+        fs::write(
+            &fake,
+            "#!/bin/sh\nfor arg in \"$@\"; do out=\"$arg\"; done\nprintf 'fresh proxy' > \"$out\"\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: Some(fake),
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("пересоздание прокси не отменено");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Ready(ProxyMedia {
+                path: target.clone(),
+                loop_hint: false,
+            })
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"fresh proxy");
+        assert!(is_completed_proxy(&target));
+
+        let no_tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+        assert_eq!(
+            ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &no_tools).unwrap(),
+            ProxyOutcome::Ready(ProxyMedia {
+                path: target,
+                loop_hint: false,
+            })
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ffmpeg_removed_during_preparation_does_not_produce_ready_proxy() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mkv");
+        fs::write(&source, b"matroska bytes").unwrap();
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("ffmpeg");
+        fs::write(&fake, "#!/bin/sh\nrm -f \"$0\"\nexit 0\n").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: Some(fake.clone()),
+            ffprobe: None,
+        };
+        let cancel = AtomicBool::new(false);
+
+        let first = ensure_proxy_with(&source, tmp.path(), &cancel, &tools);
+
+        assert!(first.is_err(), "ffmpeg без выходного файла не готов");
+        assert!(!fake.exists());
+        let target = tmp
+            .path()
+            .join("video")
+            .join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
+        assert!(!target.exists());
+        assert!(!completion_marker(&target).exists());
+
+        let second = ensure_proxy_with(&source, tmp.path(), &cancel, &tools);
+        assert!(second.is_err(), "удалённый ffmpeg не запускается повторно");
+    }
+
+    #[test]
     fn big_sources_are_played_directly() {
         let tmp = tempfile::tempdir().unwrap();
         let source = tmp.path().join("movie.webm");
@@ -628,8 +874,8 @@ mod tests {
     }
 
     #[test]
-    fn proxy_cache_version_is_bumped_to_v4() {
-        assert_eq!(VIDEO_PROXY_VERSION, "v4");
+    fn proxy_cache_version_is_bumped_to_v5() {
+        assert_eq!(VIDEO_PROXY_VERSION, "v5");
     }
 
     #[test]
@@ -666,6 +912,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{}.mp4", file_key(&source)));
         fs::write(&target, b"x").unwrap();
+        write_proxy_completion(&target, false).unwrap();
         fs::File::options()
             .write(true)
             .open(&target)
@@ -696,6 +943,27 @@ mod tests {
         assert!(!paths[0].exists(), "самый старый удалён");
         assert!(!paths[1].exists(), "второй по давности удалён");
         assert!(paths[2].exists(), "только что созданный сохранён");
+    }
+
+    #[test]
+    fn eviction_removes_completion_proof_with_evicted_proxy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old.mp4");
+        let fresh = tmp.path().join("fresh.mp4");
+        for path in [&old, &fresh] {
+            fs::write(path, vec![0u8; 100]).unwrap();
+            write_proxy_completion(path, false).unwrap();
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        evict(tmp.path(), 150, &fresh);
+
+        assert!(!old.exists(), "старый прокси вытеснен");
+        assert!(!completion_marker(&old).exists(), "его маркер тоже удалён");
+        assert!(
+            is_completed_proxy(&fresh),
+            "свежий прокси остался завершённым"
+        );
     }
 
     #[test]

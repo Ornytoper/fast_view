@@ -503,8 +503,8 @@
           return;
         }
         if (remembered === "open") {
-          void requestOpenExternal(entry.path);
-          closePreview();
+          if (await requestOpenExternal(entry.path)) closePreview();
+          else preview = { status: "confirm", entry, payload };
           return;
         }
         preview = { status: "confirm", entry, payload };
@@ -729,11 +729,13 @@
 
   /** Открытие потенциально исполняемого файла: подтверждение показывает
    *  бэкенд нативным диалогом (жест пользователя, не вебвью). */
-  async function requestOpenExternal(path: string) {
+  async function requestOpenExternal(path: string): Promise<boolean> {
     try {
       await openExternal(path);
+      return true;
     } catch (error) {
-      dialogError = String(error);
+      showNotice(String(error));
+      return false;
     }
   }
 
@@ -754,10 +756,9 @@
     }
   }
 
-  function handleOpen(entry: Entry, remember: boolean) {
+  async function handleOpen(entry: Entry, remember: boolean) {
     if (remember) rememberChoice("open", entry);
-    void requestOpenExternal(entry.path);
-    closePreview();
+    if (await requestOpenExternal(entry.path)) closePreview();
   }
 
   function handleHex(entry: Entry, remember: boolean) {

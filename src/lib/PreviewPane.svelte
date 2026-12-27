@@ -106,6 +106,8 @@
         return $t("videoFfmpegMissing");
       case "source_too_large":
         return $t("videoSourceTooLarge");
+      case "source_unavailable":
+        return $t("videoSourceUnavailable");
       case "transcode_failed":
         return $t("videoTranscodeFailed");
     }
