@@ -87,7 +87,8 @@ jobs:
             Silicon и Intel).
             После установки интеграция с Nautilus/Dolphin включается скриптом
             `scripts/install-integration.sh` (только Linux).
-            Для видео-превью на macOS/Windows нужен ffmpeg в PATH.
+            Для видео-превью на macOS/Windows нужен ffmpeg; на macOS при запуске
+            из Finder также проверяются стандартные каталоги Homebrew.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
