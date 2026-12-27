@@ -99,6 +99,17 @@
     videoActive || (view.status === "loading" && poster !== null),
   );
   const preparing = $derived(view.status === "loading" || starting);
+  const mediaUnavailableMessage = $derived.by(() => {
+    if (view.status !== "unavailable") return "";
+    switch (view.payload.reason) {
+      case "ffmpeg_missing":
+        return $t("videoFfmpegMissing");
+      case "source_too_large":
+        return $t("videoSourceTooLarge");
+      case "transcode_failed":
+        return $t("videoTranscodeFailed");
+    }
+  });
   /// AVIF/TIFF WebKit не умеет — их сначала перекодирует ffmpeg.
   const slowImage = $derived.by(() => {
     if (view.status !== "loading" || view.entry.isDir) return null;
@@ -533,6 +544,20 @@
       <p class="muted">{$t("loading")}</p>
     {:else if view.status === "error"}
       <p class="error">{view.message}</p>
+    {:else if view.status === "unavailable"}
+      <div class="confirm unavailable">
+        <p class="error">{mediaUnavailableMessage}</p>
+        <p class="meta">{view.payload.mime} · {formatSize(view.payload.size)}</p>
+        <div class="actions">
+          <button
+            type="button"
+            class="primary"
+            onclick={(event) => action(event, () => onopen(view.entry, false))}
+          >
+            {$t("openExternal")}
+          </button>
+        </div>
+      </div>
     {:else if view.status === "confirm"}
       <div class="confirm">
         <p><strong>{view.entry.name}</strong> — {$t("binary")}.</p>

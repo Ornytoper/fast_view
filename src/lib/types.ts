@@ -86,6 +86,18 @@ export type MediaPreview = {
   loop: boolean;
 };
 
+export type MediaUnavailableReason =
+  | "ffmpeg_missing"
+  | "source_too_large"
+  | "transcode_failed";
+
+export type MediaUnavailablePreview = {
+  kind: "mediaUnavailable";
+  mime: string;
+  size: number;
+  reason: MediaUnavailableReason;
+};
+
 export type PdfPreview = {
   kind: "pdf";
   url: string;
@@ -110,6 +122,7 @@ export type PreviewPayload =
   | HtmlPreview
   | FontPreview
   | MediaPreview
+  | MediaUnavailablePreview
   | PdfPreview
   | UnsupportedPreview;
 
@@ -200,6 +213,7 @@ export type PreviewState =
   | { status: "loading"; entry: Entry }
   | { status: "open"; entry: Entry; payload: PreviewPayload }
   | { status: "confirm"; entry: Entry; payload: UnsupportedPreview }
+  | { status: "unavailable"; entry: Entry; payload: MediaUnavailablePreview }
   | { status: "error"; entry: Entry; message: string };
 
 /** Модификаторы клика по строке списка. */

@@ -28,15 +28,32 @@ const LOOP_THRESHOLD_SECONDS: f64 = 1.5;
 
 /// Результат подготовки прокси: путь файла для плеера и нужно ли его
 /// зацикливать.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct ProxyMedia {
     pub path: PathBuf,
     pub loop_hint: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyUnavailableReason {
+    FfmpegMissing,
+    SourceTooLarge,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ProxyOutcome {
+    Ready(ProxyMedia),
+    Unavailable(ProxyUnavailableReason),
+}
+
 /// Длительность медиафайла через ffprobe (если он установлен).
+#[cfg(test)]
 pub fn media_duration(path: &Path) -> Option<f64> {
-    let mut command = Command::new(media_tools::ffprobe_program()?);
+    media_duration_with(path, media_tools::tools())
+}
+
+fn media_duration_with(path: &Path, tools: &media_tools::MediaTools) -> Option<f64> {
+    let mut command = Command::new(tools.ffprobe.as_deref()?);
     command.args([
         "-v",
         "error",
@@ -229,6 +246,7 @@ pub fn ensure_image_proxy(source: &Path, cache_dir: &Path) -> Result<Option<Path
     Ok(None)
 }
 
+#[cfg(test)]
 pub fn ffmpeg_available() -> bool {
     media_tools::ffmpeg_program().is_some()
 }
@@ -283,32 +301,44 @@ fn touch(path: &Path) {
     }
 }
 
-/// Возвращает путь к прокси (создаёт при необходимости) или None, если
-/// прокси не нужен или ffmpeg не установлен — тогда играем исходник.
+/// Возвращает готовый прокси либо причину, по которой его нельзя подготовить.
 pub fn ensure_proxy(
     source: &Path,
     cache_dir: &Path,
     cancel: &AtomicBool,
-) -> Result<Option<ProxyMedia>, String> {
-    if !ffmpeg_available() {
-        return Ok(None);
-    }
-    if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
-        return Ok(None);
-    }
+) -> Result<ProxyOutcome, String> {
+    ensure_proxy_with(source, cache_dir, cancel, media_tools::tools())
+}
 
-    let duration = media_duration(source);
-    // Зацикливаются только короткие ролики не длиннее 1,5 с; остальные
-    // проигрываются один раз и останавливаются на последнем кадре.
-    let loop_hint = loop_hint_for(duration);
-
+fn ensure_proxy_with(
+    source: &Path,
+    cache_dir: &Path,
+    cancel: &AtomicBool,
+    tools: &media_tools::MediaTools,
+) -> Result<ProxyOutcome, String> {
     if !needs_proxy(source) {
-        // Формат WebKit plays напрямую (mp4) — прокси не нужен.
-        return Ok(Some(ProxyMedia {
+        // MP4 играем напрямую даже без ffmpeg.
+        let duration = media_duration_with(source, tools);
+        return Ok(ProxyOutcome::Ready(ProxyMedia {
             path: source.to_path_buf(),
-            loop_hint,
+            loop_hint: loop_hint_for(duration),
         }));
     }
+
+    let Some(ffmpeg) = tools.ffmpeg.as_deref() else {
+        return Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::FfmpegMissing,
+        ));
+    };
+    if fs::metadata(source).map(|meta| meta.len()).unwrap_or(0) > MAX_SOURCE_BYTES {
+        return Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::SourceTooLarge,
+        ));
+    }
+
+    // Зацикливаются только короткие ролики не длиннее 1,5 с; остальные
+    // проигрываются один раз и останавливаются на последнем кадре.
+    let loop_hint = loop_hint_for(media_duration_with(source, tools));
 
     let dir = cache_dir.join("video");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -316,7 +346,7 @@ pub fn ensure_proxy(
     let target = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.mp4"));
     if target.exists() {
         touch(&target);
-        return Ok(Some(ProxyMedia {
+        return Ok(ProxyOutcome::Ready(ProxyMedia {
             path: target,
             loop_hint,
         }));
@@ -325,7 +355,7 @@ pub fn ensure_proxy(
     let _guard = TRANSCODE_LOCK.lock().map_err(|e| e.to_string())?;
     if target.exists() {
         touch(&target);
-        return Ok(Some(ProxyMedia {
+        return Ok(ProxyOutcome::Ready(ProxyMedia {
             path: target,
             loop_hint,
         }));
@@ -335,9 +365,6 @@ pub fn ensure_proxy(
     }
 
     let partial = dir.join(format!("{VIDEO_PROXY_VERSION}-{key}.part.mp4"));
-    let Some(ffmpeg) = media_tools::ffmpeg_program() else {
-        return Ok(None);
-    };
     let mut child = Command::new(ffmpeg)
         .args(transcode_args(source, &partial))
         .stdin(Stdio::null())
@@ -357,7 +384,7 @@ pub fn ensure_proxy(
             Some(status) if status.success() => {
                 fs::rename(&partial, &target).map_err(|e| e.to_string())?;
                 evict(&dir, MAX_CACHE_BYTES, &target);
-                return Ok(Some(ProxyMedia {
+                return Ok(ProxyOutcome::Ready(ProxyMedia {
                     path: target,
                     loop_hint,
                 }));
@@ -488,11 +515,82 @@ fn evict(dir: &Path, max_bytes: u64, keep: &Path) {
 mod tests {
     use super::*;
 
+    fn ready_proxy(result: Result<ProxyOutcome, String>) -> ProxyMedia {
+        match result.expect("подготовка прокси не должна завершаться отменой")
+        {
+            ProxyOutcome::Ready(media) => media,
+            ProxyOutcome::Unavailable(reason) => panic!("прокси недоступен: {reason:?}"),
+        }
+    }
+
     #[test]
     fn mp4_sources_are_played_directly() {
         assert!(!needs_proxy(Path::new("clip.mp4")));
         assert!(needs_proxy(Path::new("clip.webm")));
         assert!(needs_proxy(Path::new("clip.mkv")));
+    }
+
+    #[test]
+    fn mp4_plays_directly_even_without_media_tools() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mp4");
+        fs::write(&source, b"not decoded in this unit test").unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("MP4 не требует транскодирования");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Ready(ProxyMedia {
+                path: source,
+                loop_hint: false,
+            })
+        );
+    }
+
+    #[test]
+    fn missing_ffmpeg_is_reported_for_a_matroska_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("clip.mkv");
+        fs::write(&source, b"matroska bytes").unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: None,
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("отсутствие ffmpeg — не отмена");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Unavailable(ProxyUnavailableReason::FfmpegMissing)
+        );
+    }
+
+    #[test]
+    fn oversized_non_mp4_reports_that_the_source_is_too_large() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("huge.mkv");
+        std::fs::File::create(&source)
+            .unwrap()
+            .set_len(MAX_SOURCE_BYTES + 1)
+            .unwrap();
+        let tools = media_tools::MediaTools {
+            ffmpeg: Some("/not/executed/ffmpeg".into()),
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("слишком большой файл — не отмена");
+
+        assert_eq!(
+            outcome,
+            ProxyOutcome::Unavailable(ProxyUnavailableReason::SourceTooLarge)
+        );
     }
 
     #[test]
@@ -576,7 +674,7 @@ mod tests {
             .unwrap();
 
         let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel).unwrap().unwrap();
+        let media = ready_proxy(ensure_proxy(&source, tmp.path(), &cancel));
         assert_eq!(media.path, target);
         let modified = fs::metadata(&target).unwrap().modified().unwrap();
         assert!(modified > SystemTime::UNIX_EPOCH, "mtime не обновлён");
@@ -715,9 +813,7 @@ mod tests {
         }
 
         let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel)
-            .unwrap()
-            .expect("прокси создан");
+        let media = ready_proxy(ensure_proxy(&source, tmp.path(), &cancel));
         assert!(media.loop_hint, "клип ≤ 1,5 с зацикливается");
         let duration = media_duration(&media.path).expect("длительность прокси");
         assert!(
@@ -755,9 +851,7 @@ mod tests {
         }
 
         let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel)
-            .unwrap()
-            .expect("прокси создан");
+        let media = ready_proxy(ensure_proxy(&source, tmp.path(), &cancel));
         assert!(!media.loop_hint, "клип 2 с не зацикливается");
         let duration = media_duration(&media.path).expect("длительность прокси");
         assert!(
@@ -842,12 +936,56 @@ mod tests {
         }
 
         let cancel = AtomicBool::new(false);
-        let media = ensure_proxy(&source, tmp.path(), &cancel)
-            .unwrap()
-            .expect("прокси создан");
+        let media = ready_proxy(ensure_proxy(&source, tmp.path(), &cancel));
         assert!(fs::metadata(&media.path).unwrap().len() > 0);
 
-        let again = ensure_proxy(&source, tmp.path(), &cancel).unwrap().unwrap();
+        let again = ready_proxy(ensure_proxy(&source, tmp.path(), &cancel));
         assert_eq!(media.path, again.path, "повтор берётся из кэша");
+    }
+
+    #[test]
+    fn missing_ffprobe_does_not_block_video_transcoding() {
+        let Some(ffmpeg) = media_tools::ffmpeg_program() else {
+            return;
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("src.webm");
+        let status = Command::new(ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+            ])
+            .arg("testsrc=size=160x120:rate=12:duration=1")
+            .args(["-c:v", "libvpx-vp9", "-b:v", "150k"])
+            .arg(&source)
+            .status();
+        if !status.is_ok_and(|status| status.success()) {
+            return;
+        }
+        let tools = media_tools::MediaTools {
+            ffmpeg: Some(ffmpeg.to_path_buf()),
+            ffprobe: None,
+        };
+
+        let outcome = ensure_proxy_with(&source, tmp.path(), &AtomicBool::new(false), &tools)
+            .expect("отсутствие ffprobe — не ошибка транскодирования");
+
+        let media = match outcome {
+            ProxyOutcome::Ready(media) => media,
+            ProxyOutcome::Unavailable(reason) => {
+                panic!("без ffprobe перекодирование всё ещё должно работать: {reason:?}")
+            }
+        };
+        assert_ne!(media.path, source);
+        assert!(media.path.exists());
+        assert!(
+            !media.loop_hint,
+            "без ffprobe нет необязательной подсказки цикла"
+        );
     }
 }

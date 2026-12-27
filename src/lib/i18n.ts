@@ -69,6 +69,12 @@ const ru: Dictionary = {
   decoding: "Декодирование…",
   binary: "бинарный файл",
   openExternal: "Открыть в системе",
+  videoFfmpegMissing:
+    "Не удалось воспроизвести видео: не найден ffmpeg. Установите его или откройте файл в системном приложении.",
+  videoSourceTooLarge:
+    "Это видео больше 256 МБ и не может быть подготовлено для встроенного плеера. Откройте его в системном приложении.",
+  videoTranscodeFailed:
+    "Не удалось подготовить видео для встроенного плеера. Откройте его в системном приложении.",
   cancel: "Отмена",
   remember: "Запомнить для этого типа файлов до конца сессии",
   truncated: "… файл обрезан",
@@ -174,6 +180,12 @@ const en: Dictionary = {
   decoding: "Decoding…",
   binary: "binary file",
   openExternal: "Open externally",
+  videoFfmpegMissing:
+    "Could not play this video: ffmpeg was not found. Install it, or open the file in a system application.",
+  videoSourceTooLarge:
+    "This video is larger than 256 MB and cannot be prepared for the built-in player. Open it in a system application.",
+  videoTranscodeFailed:
+    "Could not prepare this video for the built-in player. Open it in a system application.",
   cancel: "Cancel",
   remember: "Remember this choice for this file type (per session)",
   truncated: "… file truncated",

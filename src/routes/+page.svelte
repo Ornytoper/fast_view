@@ -492,6 +492,10 @@
     try {
       const payload = await fetchPreview(entry.path);
       if (id !== previewRequestId) return;
+      if (payload.kind === "mediaUnavailable") {
+        preview = { status: "unavailable", entry, payload };
+        return;
+      }
       if (payload.kind === "unsupported" && payload.binary) {
         const remembered = binaryChoice[entry.ext ?? ""];
         if (remembered === "hex") {

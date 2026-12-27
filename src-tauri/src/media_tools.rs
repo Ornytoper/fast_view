@@ -106,10 +106,6 @@ pub fn ffmpeg_program() -> Option<&'static Path> {
     tools().ffmpeg.as_deref()
 }
 
-pub fn ffprobe_program() -> Option<&'static Path> {
-    tools().ffprobe.as_deref()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

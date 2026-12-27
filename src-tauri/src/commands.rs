@@ -267,6 +267,12 @@ pub enum PreviewPayload {
         #[serde(rename = "loop")]
         loop_hint: bool,
     },
+    #[serde(rename = "mediaUnavailable")]
+    MediaUnavailable {
+        mime: String,
+        size: u64,
+        reason: MediaUnavailableReason,
+    },
     Pdf {
         url: String,
         mime: String,
@@ -278,6 +284,52 @@ pub enum PreviewPayload {
         size: u64,
         reason: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaUnavailableReason {
+    FfmpegMissing,
+    SourceTooLarge,
+    TranscodeFailed,
+}
+
+impl From<video_proxy::ProxyUnavailableReason> for MediaUnavailableReason {
+    fn from(reason: video_proxy::ProxyUnavailableReason) -> Self {
+        use video_proxy::ProxyUnavailableReason as Proxy;
+
+        match reason {
+            Proxy::FfmpegMissing => Self::FfmpegMissing,
+            Proxy::SourceTooLarge => Self::SourceTooLarge,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VideoPlayback {
+    Play { path: PathBuf, loop_hint: bool },
+    Unavailable(MediaUnavailableReason),
+}
+
+fn video_playback(
+    result: Result<video_proxy::ProxyOutcome, String>,
+) -> Result<VideoPlayback, String> {
+    match result {
+        Ok(video_proxy::ProxyOutcome::Ready(media)) => Ok(VideoPlayback::Play {
+            path: media.path,
+            loop_hint: media.loop_hint,
+        }),
+        Ok(video_proxy::ProxyOutcome::Unavailable(reason)) => {
+            Ok(VideoPlayback::Unavailable(reason.into()))
+        }
+        Err(error) if error == "cancelled" => Err(error),
+        Err(error) => {
+            crate::debug_log(&format!("proxy failed: {error}"));
+            Ok(VideoPlayback::Unavailable(
+                MediaUnavailableReason::TranscodeFailed,
+            ))
+        }
+    }
 }
 
 #[tauri::command]
@@ -415,14 +467,12 @@ async fn finish_media(
     .await
     .map_err(|e| e.to_string())?;
 
-    let (target, loop_hint) = match proxy {
-        Err(error) if error == "cancelled" => return Err(error),
-        Err(error) => {
-            crate::debug_log(&format!("proxy failed, playing source: {error}"));
-            (source.to_path_buf(), false)
+    let (target, loop_hint) = match video_playback(proxy)? {
+        VideoPlayback::Play { path, loop_hint } => (path, loop_hint),
+        VideoPlayback::Unavailable(reason) => {
+            crate::debug_log(&format!("video unavailable: {reason:?}"));
+            return Ok(PreviewPayload::MediaUnavailable { mime, size, reason });
         }
-        Ok(Some(media)) => (media.path, media.loop_hint),
-        Ok(None) => (source.to_path_buf(), false),
     };
 
     Ok(PreviewPayload::Media {
@@ -1427,10 +1477,62 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AppState, PrefetchClass, canonical_future_path, choose_initial_dir, cli, copy_recursive,
-        paste_into, paste_sources, prefetch_class, record_clipboard_dir, sanitize_name,
-        transfer_paths, unique_target,
+        AppState, MediaUnavailableReason, PrefetchClass, VideoPlayback, canonical_future_path,
+        choose_initial_dir, cli, copy_recursive, paste_into, paste_sources, prefetch_class,
+        record_clipboard_dir, sanitize_name, transfer_paths, unique_target, video_playback,
     };
+    use crate::video_proxy::{ProxyMedia, ProxyOutcome, ProxyUnavailableReason};
+
+    #[test]
+    fn prepared_video_is_the_only_playable_proxy_outcome() {
+        let result = video_playback(Ok(ProxyOutcome::Ready(ProxyMedia {
+            path: "/cache/v4-clip.mp4".into(),
+            loop_hint: true,
+        })))
+        .unwrap();
+
+        assert_eq!(
+            result,
+            VideoPlayback::Play {
+                path: "/cache/v4-clip.mp4".into(),
+                loop_hint: true,
+            }
+        );
+    }
+
+    #[test]
+    fn failed_video_preparation_is_not_returned_as_raw_source() {
+        let failed = video_playback(Err("ffmpeg завершился с кодом 1".into())).unwrap();
+        let missing = video_playback(Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::FfmpegMissing,
+        )))
+        .unwrap();
+        let too_large = video_playback(Ok(ProxyOutcome::Unavailable(
+            ProxyUnavailableReason::SourceTooLarge,
+        )))
+        .unwrap();
+
+        assert_eq!(
+            failed,
+            VideoPlayback::Unavailable(MediaUnavailableReason::TranscodeFailed)
+        );
+        assert_eq!(
+            missing,
+            VideoPlayback::Unavailable(MediaUnavailableReason::FfmpegMissing)
+        );
+        assert_eq!(
+            too_large,
+            VideoPlayback::Unavailable(MediaUnavailableReason::SourceTooLarge)
+        );
+    }
+
+    #[test]
+    fn cancelled_video_preparation_is_not_a_playback_error() {
+        assert_eq!(
+            video_playback(Err("cancelled".into())).unwrap_err(),
+            "cancelled"
+        );
+    }
 
     /// Регрессия: Ctrl+C в папке без whitelist → переход в другую папку →
     /// вставка должен копировать файл, оставляя источник на месте.
