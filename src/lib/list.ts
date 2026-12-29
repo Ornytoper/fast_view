@@ -9,11 +9,16 @@ export const SORT_LABELS: Record<SortKey, string> = {
   modified: "Дата",
 };
 
+/// Один Collator на весь модуль: `localeCompare` с опциями создаёт
+/// сравнение заново на каждый вызов, а в сортировке это десятки тысяч
+/// вызовов на большом каталоге.
+const nameCollator = new Intl.Collator(undefined, {
+  sensitivity: "base",
+  numeric: true,
+});
+
 function compareNames(a: Entry, b: Entry): number {
-  return a.name.localeCompare(b.name, undefined, {
-    sensitivity: "base",
-    numeric: true,
-  });
+  return nameCollator.compare(a.name, b.name);
 }
 
 /** Папки всегда сверху. */
@@ -37,7 +42,7 @@ export function sortEntries(
         result = (a.modifiedMs ?? 0) - (b.modifiedMs ?? 0);
         break;
       default:
-        result = compareNames(a, b);
+        return compareNames(a, b) * direction;
     }
 
     if (result !== 0) return result * direction;
@@ -47,12 +52,24 @@ export function sortEntries(
   return sorted;
 }
 
+/// Имена в нижнем регистре считаются один раз на запись: при вводе запроса
+/// `filterEntries` перебирает весь каталог, и повторный `toLocaleLowerCase`
+/// на каждый символ создавал бы тысячи строк.
+const lowerNames = new WeakMap<Entry, string>();
+
+function lowerName(entry: Entry): string {
+  let name = lowerNames.get(entry);
+  if (name === undefined) {
+    name = entry.name.toLocaleLowerCase();
+    lowerNames.set(entry, name);
+  }
+  return name;
+}
+
 export function filterEntries(entries: Entry[], query: string): Entry[] {
   const needle = query.trim().toLocaleLowerCase();
   if (!needle) return entries;
-  return entries.filter((entry) =>
-    entry.name.toLocaleLowerCase().includes(needle),
-  );
+  return entries.filter((entry) => lowerName(entry).includes(needle));
 }
 
 const VIDEO_EXTS = new Set(["mp4", "webm", "mkv", "mov", "avi", "m4v"]);

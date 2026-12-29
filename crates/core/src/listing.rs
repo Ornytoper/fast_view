@@ -105,15 +105,9 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
         entries[index].has_subdirs = value;
     }
 
-    // Ключ сортировки считаем один раз на запись: `to_lowercase()` внутри
-    // компаратора давал две аллокации на каждое сравнение.
-    let mut keyed: Vec<(bool, String, Entry)> = entries
-        .into_iter()
-        .map(|entry| (entry.is_dir, entry.name.to_lowercase(), entry))
-        .collect();
-    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-
-    Ok(keyed.into_iter().map(|(_, _, entry)| entry).collect())
+    // Порядок не сортируем: UI раскладывает список по выбранному полю и
+    // локали, а лишняя сортировка здесь дублировала бы эту работу.
+    Ok(entries)
 }
 
 fn num_cpus() -> usize {
@@ -147,14 +141,20 @@ mod tests {
     }
 
     #[test]
-    fn dirs_come_first() {
+    fn lists_files_and_directories() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("zdir")).unwrap();
         std::fs::write(tmp.path().join("afile.txt"), b"x").unwrap();
 
         let entries = list_dir(tmp.path()).unwrap();
-        assert!(entries[0].is_dir);
-        assert_eq!(entries[0].name, "zdir");
-        assert_eq!(entries[1].name, "afile.txt");
+        assert_eq!(entries.len(), 2);
+        let dir = entries.iter().find(|entry| entry.name == "zdir").unwrap();
+        let file = entries
+            .iter()
+            .find(|entry| entry.name == "afile.txt")
+            .unwrap();
+        assert!(dir.is_dir);
+        assert!(!file.is_dir);
+        assert_eq!(file.size, 1);
     }
 }
