@@ -135,6 +135,11 @@
 
   const entry = $derived(view.status === "closed" ? undefined : view.entry);
   const LOOP_MAX_SECONDS = 1.5;
+  /// Сколько тиков progressTimer (400 мс) стартовый столл пайплайна ждёт
+  /// перезагрузки. Обычная буферизация WebKitGTK на старте длится 0,5–1 с,
+  /// поэтому порог заметно больше; затянувшийся столл (readyState=2,
+  /// currentTime=0, paused=false) без перезагрузки остаётся мёртвым.
+  const STARTUP_STALL_TICKS = 10;
 
   /// Перемотка видео стрелками ←/→ (±5 с, как в видеоплеерах). Обработчик
   /// в фазе захвата: срабатывает раньше глобального keydown списка файлов
@@ -265,13 +270,15 @@
     /// не растёт. Перезагружаем источник — loop сохраняется.
     let lastTime = -1;
     let frozenChecks = 0;
+    let startupStallTicks = 0;
     /// Замороженный на нуле currentTime на старте — это не зависшая
     /// граница цикла, а буферизация WebKit: при `loop=false` пайплайн
     /// встаёт «на паузу буферизации», не ставя паузу самому элементу, и
     /// время не идёт ~0,5–1 с. Перезагрузка в этот момент роняет
     /// начавшееся воспроизведение («3 перезапуска при открытии»).
-    /// Считаем «зависанием» только остановку после того, как время хоть
-    /// раз пошло; пуском занят отдельный watchdog в `startPipeline`.
+    /// Поэтому остановку после первого продвижения времени считаем
+    /// зависанием сразу, а затянувшийся столл на старте — только после
+    /// STARTUP_STALL_TICKS тиков (см. `startupStallTicks`).
     let playbackAdvanced = false;
     /// Настоящая политика зацикливания (≤1,5 с — loop, иначе — один
     /// проигрыш). На WebKitGTK её нельзя применять до старта: при
@@ -293,6 +300,11 @@
       const time = element.currentTime;
       if (!element.paused && !element.ended) {
         if (time > 0.05) {
+          if (!playbackAdvanced) {
+            void debugLog(
+              `video advanced t=${time.toFixed(2)} ready=${element.readyState} attempts=${attempts}`,
+            );
+          }
           playbackAdvanced = true;
           if (!loopPolicyApplied) {
             loopPolicyApplied = true;
@@ -300,6 +312,16 @@
           }
         }
         if (!playbackAdvanced) {
+          startupStallTicks = time < 0.05 ? startupStallTicks + 1 : 0;
+          if (startupStallTicks >= STARTUP_STALL_TICKS) {
+            if (attempts < 3) {
+              attempts += 1;
+              void debugLog(`startup stalled, reload #${attempts} url=${url}`);
+              reloadSource();
+            } else if (startupStallTicks === STARTUP_STALL_TICKS) {
+              void debugLog(`startup stalled, giving up url=${url}`);
+            }
+          }
           lastTime = time;
           return;
         }
@@ -328,30 +350,13 @@
           if (attempts < 3) {
             attempts += 1;
             void debugLog(`loop stalled, reload #${attempts} url=${url}`);
-            if (MAC_WEBVIEW) {
-              // Повторный load() того же элемента на WKWebView может
-              // оставить слой видео в неправильном размере — пересоздаём.
-              mediaEpoch += 1;
-            } else {
-              if (LINUX_WEBKIT) {
-                // Перезагрузка идёт мимо startPipeline: сбрасываем применение
-                // политики, чтобы tryPlay снова поставил loop=true до первого
-                // play() — иначе FLUSH-сик ловит паузу буферизации. Само
-                // loop ставит tryPlay; при load() значение ещё старое, так что
-                // on-disk buffering остаётся включённым — как в старых версиях
-                // (с ним границы цикла не зависают).
-                loopPolicyApplied = false;
-              }
-              element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
-              element.load();
-            }
-            lastTime = -1;
-            frozenChecks = 0;
+            reloadSource();
             return;
           }
         }
       } else {
         frozenChecks = 0;
+        startupStallTicks = 0;
       }
       lastTime = time;
     }, 400);
@@ -395,19 +400,35 @@
       }
     };
 
-    const startPipeline = (source: string) => {
-      element.muted = MAC_WEBVIEW ? false : autoplayVideo;
-      element.src = source;
-      element.load();
+    /// Перезагрузка текущего источника с cache-busting `?r=N`: общая для
+    /// зависшей границы цикла и затянувшегося стартового столла.
+    const reloadSource = () => {
+      if (MAC_WEBVIEW) {
+        // Повторный load() того же элемента на WKWebView может
+        // оставить слой видео в неправильном размере — пересоздаём.
+        mediaEpoch += 1;
+      } else {
+        if (LINUX_WEBKIT) {
+          // Перезагрузка идёт мимо startPipeline: сбрасываем применение
+          // политики и выставляем loop=true до load(), чтобы WebKitGTK
+          // создал пайплайн без сломанного on-disk buffering (gstreamer #3129).
+          loopPolicyApplied = false;
+          element.loop = true;
+        }
+        element.src = `${url}${url.includes("?") ? "&" : "?"}r=${attempts}`;
+        element.load();
+      }
+      playbackAdvanced = false;
+      lastTime = -1;
+      frozenChecks = 0;
+      startupStallTicks = 0;
+      armWatchdog();
+    };
 
-      element.addEventListener("canplay", tryPlay);
-      element.addEventListener("loadeddata", tryPlay);
-      element.addEventListener("loadedmetadata", tryPlay);
-      element.addEventListener("pause", revive);
-
-      // Страховка: если ни одно событие готовности не пришло, а часы
-      // стоят — пробуем play() повторно, не перезагружая src (перезагрузка
-      // сбрасывает прогресс и снова провоцирует ту же гонку).
+    // Страховка: если ни одно событие готовности не пришло, а часы
+    // стоят — пробуем play() повторно, не перезагружая src (перезагрузка
+    // сбрасывает прогресс и снова провоцирует ту же гонку).
+    const armWatchdog = () => {
       if (watchdog) clearTimeout(watchdog);
       watchdog = setTimeout(() => {
         watchdog = null;
@@ -419,6 +440,28 @@
           tryPlay();
         }
       }, 2500);
+    };
+
+    const startPipeline = (source: string) => {
+      if (LINUX_WEBKIT) {
+        // loop=true обязан стоять до load(): на WebKitGTK при loop=false
+        // в момент создания пайплайна включается сломанный on-disk
+        // buffering (gstreamer #3129). После предыдущего ролика loop уже
+        // сброшен политикой, поэтому выставляем явно до src/load; иначе
+        // примерно каждый второй ролик зависает на readyState=2/time≈0.
+        loopPolicyApplied = false;
+        element.loop = true;
+      }
+      element.muted = MAC_WEBVIEW ? false : autoplayVideo;
+      element.src = source;
+      element.load();
+
+      element.addEventListener("canplay", tryPlay);
+      element.addEventListener("loadeddata", tryPlay);
+      element.addEventListener("loadedmetadata", tryPlay);
+      element.addEventListener("pause", revive);
+
+      armWatchdog();
     };
 
     const releaseTimer = setTimeout(

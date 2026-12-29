@@ -107,6 +107,7 @@ check("наведение не открывает панель", !(await pane())
 // постера за окно, где подложка ещё видна).
 await page.evaluate(() => {
   window.__loopTrace = [];
+  window.__srcLoopTrace = [];
   const proto = HTMLMediaElement.prototype;
   const desc = Object.getOwnPropertyDescriptor(proto, "loop");
   Object.defineProperty(proto, "loop", {
@@ -116,6 +117,17 @@ await page.evaluate(() => {
     set(value) {
       window.__loopTrace.push(value);
       desc.set.call(this, value);
+    },
+  });
+  const srcDesc = Object.getOwnPropertyDescriptor(proto, "src");
+  Object.defineProperty(proto, "src", {
+    configurable: true,
+    get() {
+      return srcDesc.get.call(this);
+    },
+    set(value) {
+      window.__srcLoopTrace.push({ src: String(value), loop: this.loop });
+      srcDesc.set.call(this, value);
     },
   });
 });
@@ -334,6 +346,21 @@ check(
   `loop=${isLoop} ${JSON.stringify(s)}`,
 );
 
+// На Linux/WebKitGTK loop=true обязан стоять ДО присвоения src и load():
+// иначе при переключении с не-зацикленного ролика (loop уже false) WebKit
+// создаёт пайплайн со сломанным on-disk buffering и ролик зависает на
+// readyState=2 / currentTime≈0 (gstreamer #3129).
+if (/Linux/.test(userAgent) && !macAutoplay) {
+  const srcLoop = await page.evaluate(
+    () => (window.__srcLoopTrace || []).at(-1) ?? null,
+  );
+  check(
+    "на Linux loop=true выставлен до src/load",
+    srcLoop?.loop === true && srcLoop.src.includes("mock-video2"),
+    JSON.stringify(srcLoop),
+  );
+}
+
 // Буферизация на старте (WebKit держит пайплайн «на паузе буферизации»,
 // не ставя паузу самому элементу) не должна выглядеть как зависание:
 // currentTime не двигается с самого начала, и плеер не перезагружает src
@@ -381,6 +408,29 @@ check(
     nearEndResult.paused === true &&
     nearEndResult.src === nearEndFreeze.src,
   `d=${nearEndFreeze.duration} ${nearEndResult.paused ? "paused" : "playing"}: ${nearEndFreeze.src} -> ${nearEndResult.src}`,
+);
+
+// Затяжной столл стартового пайплайна (WebKitGTK: readyState=2,
+// currentTime=0, paused=false несколько секунд) нельзя считать обычной
+// буферизацией: плеер должен сам перезагрузить источник с `?r=N`,
+// иначе файл остаётся мёртвым до ручного переключения.
+await (await row("clip2.mp4")).click();
+await vid().evaluate((v) => {
+  Object.defineProperty(v, "currentTime", { configurable: true, get: () => 0 });
+  Object.defineProperty(v, "readyState", { configurable: true, get: () => 2 });
+});
+await page.waitForTimeout(5200);
+const stalledStart = await vid().evaluate((v) => {
+  const src = v.currentSrc || "";
+  const paused = v.paused;
+  delete v.currentTime;
+  delete v.readyState;
+  return { src, paused };
+});
+check(
+  "зависший на старте пайплайн перезагружается через ?r=",
+  stalledStart.paused === false && /[?&]r=\d+/.test(stalledStart.src),
+  `${stalledStart.paused ? "paused" : "playing"}: ${stalledStart.src}`,
 );
 
 // прогресс распаковки архива
