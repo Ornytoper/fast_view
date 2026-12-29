@@ -196,16 +196,7 @@
   /// бинарного файла не должно сниматься с остальных типов.
   let binaryChoice = $state<Record<string, "open" | "hex">>(readBinaryChoice());
 
-  function visible(list: Entry[]): Entry[] {
-    const base = showHidden
-      ? list
-      : list.filter((entry) => !entry.name.startsWith("."));
-    // Именно debouncedQuery: список на экране отфильтрован по нему, и
-    // индекс строки при навигации должен считаться по тому же набору.
-    return sortEntries(filterEntries(base, debouncedQuery), sortKey, sortDesc);
-  }
-
-  // Сортировка (дорогая, с localeCompare) отделена от фильтра по поиску:
+  // Сортировка (дорогая, с Collator) отделена от фильтра по поиску:
   // при вводе пересчитывается только дешёвый filter, а не sort всего списка.
   const baseEntries = $derived(
     showHidden
@@ -245,10 +236,12 @@
 
   const filtered = $derived(filterEntries(sortedEntries, debouncedQuery));
   const current = $derived(filtered[selected]);
-  const selectionCount = $derived(
-    filtered.reduce((count, entry) => count + (marked.has(entry.path) ? 1 : 0), 0),
-  );
+  /// marked всегда содержит только пути из текущего filtered: его сбрасывают
+  /// при смене поиска/сортировки/папки, а refresh фильтрует по filtered.
+  /// Поэтому размер множества — это и есть число выбранных, без прохода по списку.
+  const selectionCount = $derived(marked.size);
   const selectedEntries = $derived.by(() => {
+    if (marked.size === 1 && current && marked.has(current.path)) return [current];
     const picked = filtered.filter((entry) => marked.has(entry.path));
     if (picked.length) return picked;
     return current ? [current] : [];
@@ -367,7 +360,9 @@
       // Запоминаем последнюю папку: приложение стартует с неё.
       persistSettings();
       if (historyMode === "push") pushHistory(path);
-      const view = visible(list);
+      // filtered — единственный расчёт видимого списка; повторно его не
+      // сортируем и не фильтруем.
+      const view = filtered;
       // Возврат в родительскую папку (Backspace, ↑, хлебные крошки, история):
       // курсор встаёт на папку, из которой только что вышли.
       const anchorPath =
@@ -434,7 +429,7 @@
       // актуальную строку, а не ту, что была в начале обновления.
       const keepPath = current?.path ?? fallbackPath;
       entries = list;
-      const view = visible(list);
+      const view = filtered;
       const index = keepPath
         ? view.findIndex((entry) => entry.path === keepPath)
         : -1;

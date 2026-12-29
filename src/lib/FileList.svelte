@@ -162,6 +162,7 @@
     {#each visible as entry, offset (entry.path)}
       {@const index = range.start + offset}
       {@const archive = archiveKind(entry)}
+      {@const thumb = thumbUrl(entry, iconSize * 2)}
       <div
         class="row"
         class:selected={marked.has(entry.path)}
@@ -202,10 +203,10 @@
           >
             <FolderIcon nested={entry.hasSubdirs} />
           </button>
-        {:else if thumbUrl(entry, iconSize * 2) && (!scrolling || shownThumbs.has(entry.path))}
+        {:else if thumb && (!scrolling || shownThumbs.has(entry.path))}
           <img
             class="thumb"
-            src={thumbUrl(entry, iconSize * 2)}
+            src={thumb}
             alt=""
             style={`width: ${iconSize}px; height: ${iconSize}px`}
             draggable="false"
