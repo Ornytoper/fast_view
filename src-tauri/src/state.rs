@@ -443,9 +443,10 @@ mod tests {
     fn copy_sources_come_from_copy_dir_not_current() {
         let state = AppState::default();
         let tmp = tempfile::tempdir().unwrap();
-        let from = tmp.path().join("from");
-        let into = tmp.path().join("into");
-        let other = tmp.path().join("other");
+        let base = tmp.path().canonicalize().unwrap();
+        let from = base.join("from");
+        let into = base.join("into");
+        let other = base.join("other");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::create_dir_all(&into).unwrap();
         std::fs::create_dir_all(&other).unwrap();
@@ -477,16 +478,16 @@ mod tests {
     fn non_canonical_current_is_matched_against_canonical_sources() {
         let state = AppState::default();
         let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real");
+        // На macOS TMPDIR — симлинк /var → /private/var: берём канонический
+        // базовый путь, иначе сам tmp и его symlink выглядят разными путями.
+        let base = tmp.path().canonicalize().unwrap();
+        let real = base.join("real");
         let from = real.join("from");
         let into = real.join("into");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::create_dir_all(&into).unwrap();
-        let link = tmp.path().join("link");
+        let link = base.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        // На macOS TMPDIR — симлинк /var → /private/var: путь текущей папки
-        // может прийти неканоническим, а источники канонизируются.
         state.set_current(&link.join("from"));
         state.set_copy_dir(&link.join("from"));
         assert!(state.is_in_current(&from.join("a.txt")));
@@ -510,17 +511,18 @@ mod tests {
     fn current_subtree_is_previewable_without_whitelist() {
         let state = AppState::default();
         let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
         assert!(
-            !state.is_allowed(tmp.path()),
+            !state.is_allowed(&base),
             "до навигации посторонняя папка не разрешена"
         );
 
         // Навигация делает папку текущей — её поддерево можно показывать.
-        state.set_current(tmp.path());
-        assert!(state.is_allowed(tmp.path()));
-        assert!(state.is_allowed(&tmp.path().join("file.txt")));
+        state.set_current(&base);
+        assert!(state.is_allowed(&base));
+        assert!(state.is_allowed(&base.join("file.txt")));
         assert!(
-            !state.is_allowed(&tmp.path().parent().unwrap().join("elsewhere")),
+            !state.is_allowed(&base.parent().unwrap().join("elsewhere")),
             "соседняя папка остаётся неразрешённой"
         );
     }
