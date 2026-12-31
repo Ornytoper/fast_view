@@ -39,6 +39,20 @@ Addressables-бандлы с неизвестной версией), шрифт�
 - D-Bus-сервис намеренно не ставится пакетом, чтобы не перезаписывать файл
   Sushi; интеграция включается пользовательским скриптом ниже.
 
+### macOS
+
+Скачайте `fastview_<версия>_universal.dmg`, перетащите `fastview.app` в
+`Applications`. Если macOS пишет «Apple не удалось подтвердить, что файл
+fastview.app не содержит вредоносного ПО» (DMG собран без подписи Apple
+Developer ID), обойдите Gatekeeper одним из способов:
+
+    sudo xattr -dr com.apple.quarantine /Applications/fastview.app
+    open /Applications/fastview.app
+
+или после первой попытки: **Системные настройки → Конфиденциальность и
+безопасность → «Всё равно открыть»**. Приложение, собранное локально
+(`npm run tauri build`), quarantine-атрибута не имеет и запускается сразу.
+
 Интеграция с файловыми менеджерами (Space в Nautilus, меню Dolphin):
 
     ./scripts/install-integration.sh /usr/bin/fastview
@@ -79,6 +93,25 @@ Windows:
 
     git tag v1.0.0
     git push origin v1.0.0
+
+### Подпись и нотаризация macOS в CI
+
+Release-workflow подписывает и нотаризует macOS-приложение, если в
+репозитории заданы секреты (Settings → Secrets and variables → Actions):
+
+- `APPLE_CERTIFICATE` — base64 от сертификата Developer ID Application (`.p12`):
+  `openssl base64 -A -in cert.p12 -out cert-base64.txt`;
+- `APPLE_CERTIFICATE_PASSWORD` — пароль от `.p12`;
+- `APPLE_SIGNING_IDENTITY` — необязательно, например
+  `Developer ID Application: Name (TEAMID)`;
+- для нотаризации — один из наборов:
+  - `APPLE_ID`, `APPLE_PASSWORD` (app-specific password), `APPLE_TEAM_ID`;
+  - `APPLE_API_KEY`, `APPLE_API_ISSUER`, `APPLE_API_KEY_P8` (содержимое
+    `AuthKey_<id>.p8`).
+
+Без `APPLE_CERTIFICATE` macOS-сборка остаётся ad-hoc (как раньше) и требует
+обхода Gatekeeper из раздела «Установка». Для нотаризации нужен платный
+Apple Developer Program.
 
 ## Разработка
 
