@@ -18,6 +18,26 @@ use state::AppState;
 use tauri::{Emitter, Manager};
 use watcher::DirWatcher;
 
+/// Linux: значения GStreamer/WebKit по умолчанию, которые выставляются до
+/// инициализации WebKit, если пользователь не задал свои.
+#[cfg(target_os = "linux")]
+fn linux_gst_defaults(
+    fastview_gst_rank: Option<&std::ffi::OsStr>,
+    webkit_playbin3: Option<&std::ffi::OsStr>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut defaults = Vec::new();
+    if fastview_gst_rank.is_none() {
+        defaults.push((
+            "GST_PLUGIN_FEATURE_RANK",
+            "nvvp9dec:0,vavp9dec:0,vaapivp9dec:0",
+        ));
+    }
+    if webkit_playbin3.is_none() {
+        defaults.push(("WEBKIT_GST_USE_PLAYBIN3", "1"));
+    }
+    defaults
+}
+
 /// Отладочный лог, включается переменной окружения FASTVIEW_DEBUG_LOG.
 pub fn debug_log(line: &str) {
     let Ok(path) = std::env::var("FASTVIEW_DEBUG_LOG") else {
@@ -157,18 +177,23 @@ pub fn run() {
     // превью: из окружения и/или `keys.json` в каталоге настроек.
     keys::load();
 
-    // NVDEC VP9 на некоторых системах создаёт пайплайн, но не выдаёт кадры
-    // (readyState=2, currentTime=0). Принудительно используем
-    // программный декодер (vp9dec/libvpx или avdec_vp9).
-    // На macOS/Windows GStreamer не используется (Webview играет сам).
+    // Linux/GStreamer: (1) NVDEC VP9 на некоторых системах создаёт пайплайн,
+    // но не выдаёт кадры (readyState=2, currentTime=0) — принудительно
+    // используем программный декодер VP9; (2) WebKitGTK с playbin пересоздаёт
+    // GStreamer-пайплайн и GL/EGL-контекст на каждый источник, и после серии
+    // быстрых переключений WebM через H.264-прокси создание EGL-контекста
+    // падает (EGL_BAD_CONTEXT, затем «Missing decoder: H.264») до перезапуска
+    // приложения — playbin3 этого исчерпания не даёт.
+    // На macOS/Windows GStreamer не используется (webview играет сам).
     #[cfg(target_os = "linux")]
-    if std::env::var("FASTVIEW_GST_RANK").is_err() {
-        // Safety: runs before any thread spawn.
-        unsafe {
-            std::env::set_var(
-                "GST_PLUGIN_FEATURE_RANK",
-                "nvvp9dec:0,vavp9dec:0,vaapivp9dec:0",
-            );
+    {
+        let rank = std::env::var_os("FASTVIEW_GST_RANK");
+        let playbin3 = std::env::var_os("WEBKIT_GST_USE_PLAYBIN3");
+        for (key, value) in linux_gst_defaults(rank.as_deref(), playbin3.as_deref()) {
+            // Safety: runs before any thread spawn or WebKit init.
+            unsafe {
+                std::env::set_var(key, value);
+            }
         }
     }
     tauri::Builder::default()
@@ -249,4 +274,36 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod gst_defaults_tests {
+    use super::linux_gst_defaults;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn linux_defaults_include_vp9_rank_and_playbin3() {
+        let got = linux_gst_defaults(None, None);
+        assert!(got.contains(&(
+            "GST_PLUGIN_FEATURE_RANK",
+            "nvvp9dec:0,vavp9dec:0,vaapivp9dec:0"
+        )));
+        assert!(got.contains(&("WEBKIT_GST_USE_PLAYBIN3", "1")));
+    }
+
+    #[test]
+    fn linux_defaults_respect_user_overrides() {
+        assert_eq!(
+            linux_gst_defaults(Some(OsStr::new("x")), None),
+            vec![("WEBKIT_GST_USE_PLAYBIN3", "1")]
+        );
+        assert_eq!(
+            linux_gst_defaults(None, Some(OsStr::new("0"))),
+            vec![(
+                "GST_PLUGIN_FEATURE_RANK",
+                "nvvp9dec:0,vavp9dec:0,vaapivp9dec:0"
+            )]
+        );
+        assert!(linux_gst_defaults(Some(OsStr::new("x")), Some(OsStr::new("0"))).is_empty());
+    }
 }
