@@ -167,6 +167,10 @@ jobs:
             Для видео-превью на macOS/Windows нужен ffmpeg; на macOS при запуске
             из Finder также проверяются стандартные каталоги Homebrew.
 
+            Linux: пакеты `.deb` и `.AppImage` подписаны GPG — рядом лежат
+            `.asc`, публичный ключ `fastview-release-key.asc` (отпечаток
+            `02B0 EB2B A813 3B9A 6718  316C 5C3A 93D1 DBC1 9A6E`).
+
             macOS: если при первом запуске появляется «Apple не удалось
             подтвердить, что файл fastview.app не содержит вредоносного ПО»,
             откройте «Системные настройки → Конфиденциальность и безопасность →
@@ -175,3 +179,46 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      # GPG-подпись Linux-пакетов: .asc рядом с .deb/.AppImage и публичный ключ.
+      # Секреты GPG_PRIVATE_KEY (armored private key) и GPG_PASSPHRASE.
+      - name: Sign Linux bundles with GPG (optional)
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GPG_PRIVATE_KEY:-}" ]]; then
+            echo "::warning::GPG_PRIVATE_KEY не задан — Linux-пакеты остаются без GPG-подписи."
+            exit 0
+          fi
+          if [[ -z "${GPG_PASSPHRASE:-}" ]]; then
+            echo "::error::GPG_PRIVATE_KEY задан, но GPG_PASSPHRASE пуст"
+            exit 1
+          fi
+
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          rm -rf "$GNUPGHOME"
+          install -d -m 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+
+          mapfile -t files < <(find target/release/bundle -type f \
+            \( -name '*.deb' -o -name '*.AppImage' \) | sort)
+          if [[ ${#files[@]} -eq 0 ]]; then
+            echo "::error::Linux-пакеты для подписи не найдены"
+            exit 1
+          fi
+
+          sigs=()
+          for file in "${files[@]}"; do
+            printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes \
+              --pinentry-mode loopback --passphrase-fd 0 \
+              --armor --detach-sign "$file"
+            sigs+=("$file.asc")
+          done
+
+          gh release upload "${GITHUB_REF_NAME}" "${sigs[@]}" \
+            data/fastview-release-key.asc --clobber

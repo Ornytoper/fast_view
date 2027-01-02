@@ -113,6 +113,26 @@ Release-workflow подписывает и нотаризует macOS-прило
 обхода Gatekeeper из раздела «Установка». Для нотаризации нужен платный
 Apple Developer Program.
 
+### GPG-подпись Linux-пакетов
+
+Linux-пакеты `.deb` и `.AppImage` в релизах подписываются detached
+GPG-подписью: рядом с каждым лежит `<имя>.asc`. Публичный ключ лежит в
+репозитории (`data/fastview-release-key.asc`) и в ассетах релиза
+(`fastview-release-key.asc`):
+
+- идентификатор: `fastview releases <fastview-release@users.noreply.github.com>`
+- отпечаток: `02B0 EB2B A813 3B9A 6718  316C 5C3A 93D1 DBC1 9A6E`
+
+Проверка скачанного пакета:
+
+    gpg --import fastview-release-key.asc
+    gpg --verify fastview_1.23.20_amd64.AppImage.asc fastview_1.23.20_amd64.AppImage
+
+Release-workflow подписывает Linux-ассеты, если в GitHub Secrets заданы
+`GPG_PRIVATE_KEY` (armored приватный ключ) и `GPG_PASSPHRASE`; без них
+сборка остаётся без подписи с предупреждением. Подпись защищает только
+пакеты Linux; Windows/macOS-подпись настраивается отдельно.
+
 ## Разработка
 
     sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
