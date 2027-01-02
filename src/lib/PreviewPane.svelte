@@ -40,6 +40,12 @@
   /// Элемент, на который указывает loadedUrl: после {#key}-пересоздания
   /// <video> тот же URL нужно ставить в новый элемент заново.
   let loadedElement: HTMLVideoElement | null = null;
+  /// Перезагрузки и отказ должны переживать пересоздание <video> на
+  /// macOS (reloadSource увеличивает mediaEpoch, эффект запускается
+  /// заново для того же URL и не должен обнулять лимит попыток).
+  let reloadUrl: string | null = null;
+  let reloadAttempts = 0;
+  let reloadFailed = false;
   /// На WKWebView элемент <video> нельзя надёжно «переливать» тем же
   /// элементом: после замены src слой видео может остаться в старом
   /// размере (кадр рисуется в углу чёрного прямоугольника). На macOS
@@ -245,6 +251,11 @@
     // Новый файл: 1) полностью останавливаем и освобождаем старый
     // пайплайн, 2) ждём 300 мс, 3) загружаем и запускаем новый.
     // Для первого источника старого пайплайна нет — не тратим эти 300 мс.
+    if (reloadUrl !== url) {
+      reloadUrl = url;
+      reloadAttempts = 0;
+      reloadFailed = false;
+    }
     const firstSource = loadedUrl === null;
     let cancelled = false;
     loadedUrl = url;
@@ -264,8 +275,12 @@
       element.load(); // это полностью освобождает GStreamer-пайплайн
     }
 
-    let attempts = 0;
-    let mediaFailed = false;
+    let attempts = reloadAttempts;
+    let mediaFailed = reloadFailed;
+    const recordAttempt = () => {
+      attempts += 1;
+      reloadAttempts = attempts;
+    };
     let watchdog: ReturnType<typeof setTimeout> | null = null;
     /// Зацикленный клип может «зависнуть» на границе: playing, но время
     /// не растёт. Перезагружаем источник — loop сохраняется.
@@ -316,7 +331,7 @@
           startupStallTicks = time < 0.05 ? startupStallTicks + 1 : 0;
           if (startupStallTicks >= STARTUP_STALL_TICKS) {
             if (attempts < 3) {
-              attempts += 1;
+              recordAttempt();
               void debugLog(`startup stalled, reload #${attempts} url=${url}`);
               reloadSource();
             } else if (startupStallTicks === STARTUP_STALL_TICKS) {
@@ -349,7 +364,7 @@
             return;
           }
           if (attempts < 3) {
-            attempts += 1;
+            recordAttempt();
             void debugLog(`loop stalled, reload #${attempts} url=${url}`);
             reloadSource();
             return;
@@ -402,8 +417,9 @@
     };
 
     /// Перезагрузка текущего источника с cache-busting `?r=N`: общая для
-    /// зависшей границы цикла и затянувшегося стартового столла.
+    /// зависшей границы цикла, стартового столла и ошибок media-элемента.
     const reloadSource = () => {
+      if (cancelled || mediaFailed) return;
       if (MAC_WEBVIEW) {
         // Повторный load() того же элемента на WKWebView может
         // оставить слой видео в неправильном размере — пересоздаём.
@@ -439,10 +455,11 @@
         `video error code=${code} message=${message} ready=${element.readyState} url=${url}`,
       );
       if (attempts < 3) {
-        attempts += 1;
+        recordAttempt();
         reloadSource();
       } else {
         mediaFailed = true;
+        reloadFailed = true;
         starting = false;
         void debugLog(`video error, giving up url=${url}`);
       }
@@ -457,7 +474,7 @@
         watchdog = null;
         if (cancelled || mediaFailed || element.error) return;
         if (element.paused && element.currentTime < 0.05 && element.readyState < 3) {
-          attempts += 1;
+          recordAttempt();
           if (attempts >= 3) return;
           void debugLog(`stalled pipeline, retry #${attempts} url=${url}`);
           tryPlay();
