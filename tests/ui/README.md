@@ -15,6 +15,7 @@
     node tests/ui/make-preview.mjs     # собрать стенд в tests/ui/.site
     node tests/ui/media-test.mjs       # видео, навигация, диалоги
     node tests/ui/media-unavailable-test.mjs  # ошибка подготовки видео
+    node tests/ui/media-error-test.mjs # ошибка <video>: логи и ограниченный retry
     node tests/ui/unity-test.mjs       # Unity-архивы
     node tests/ui/page-keys-test.mjs   # PgUp/PgDn из поиска/видео/iframe
 
@@ -32,5 +33,8 @@
 сохранение последней папки, PgUp/PgDn при фокусе в поиске, на нативных
 контролах видео и внутри HTML-iframe, а также состояние недоступного видео
 с объяснением, скрытием старого ролика и открытием файла системным приложением.
+`media-error-test.mjs` проверяет обработку `error` у `<video>`: запись причины
+в `debug_log`, перезагрузку источника с `&r=1..3`, остановку после исчерпания
+попыток (`giving up`) и сброс ретраев при переходе на другой ролик.
 
 Сайт пишется в `tests/ui/.site` (в git не попадает).

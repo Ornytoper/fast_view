@@ -265,6 +265,7 @@
     }
 
     let attempts = 0;
+    let mediaFailed = false;
     let watchdog: ReturnType<typeof setTimeout> | null = null;
     /// Зацикленный клип может «зависнуть» на границе: playing, но время
     /// не растёт. Перезагружаем источник — loop сохраняется.
@@ -296,7 +297,7 @@
         element.duration > 0 &&
         element.duration <= LOOP_MAX_SECONDS);
     const progressTimer = setInterval(() => {
-      if (cancelled) return;
+      if (cancelled || mediaFailed || element.error) return;
       const time = element.currentTime;
       if (!element.paused && !element.ended) {
         if (time > 0.05) {
@@ -366,7 +367,7 @@
     // видео на паузе. Ждём готовности и пробуем play() по нескольким
     // событиям, а не единожды.
     const tryPlay = () => {
-      if (cancelled) return;
+      if (cancelled || mediaFailed || element.error) return;
       // Зацикливание задаёт бэкенд: ролики не длиннее 1,5 с помечаются
       // как зацикленные. Если подсказки нет (старый ответ), применяем тот
       // же порог по длительности. На Linux до первого продвижения времени
@@ -393,7 +394,7 @@
     // Самопроизвольная пауза в начале (смена webm при автоплее) —
     // подхватываем и пробуем снова, не пересоздавая источник.
     const revive = () => {
-      if (cancelled || !autoplayVideo) return;
+      if (cancelled || !autoplayVideo || mediaFailed || element.error) return;
       if (element.paused && element.currentTime < 0.05) {
         void debugLog(`stalled pipeline, retry play url=${url}`);
         tryPlay();
@@ -425,6 +426,28 @@
       armWatchdog();
     };
 
+    /// HTMLMediaElement error (например, MEDIA_ERR_SRC_NOT_SUPPORTED после
+    /// исчерпания EGL-контекстов WebKitGTK) нельзя оставлять без реакции:
+    /// без обработчика элемент молча остаётся неработоспособным. Логируем
+    /// причину и до трёх раз перезагружаем источник с cache-busting `r=N`.
+    const onError = () => {
+      if (cancelled || mediaFailed) return;
+      const mediaError = element.error;
+      const code = mediaError?.code ?? 0;
+      const message = mediaError?.message ?? "";
+      void debugLog(
+        `video error code=${code} message=${message} ready=${element.readyState} url=${url}`,
+      );
+      if (attempts < 3) {
+        attempts += 1;
+        reloadSource();
+      } else {
+        mediaFailed = true;
+        starting = false;
+        void debugLog(`video error, giving up url=${url}`);
+      }
+    };
+
     // Страховка: если ни одно событие готовности не пришло, а часы
     // стоят — пробуем play() повторно, не перезагружая src (перезагрузка
     // сбрасывает прогресс и снова провоцирует ту же гонку).
@@ -432,7 +455,7 @@
       if (watchdog) clearTimeout(watchdog);
       watchdog = setTimeout(() => {
         watchdog = null;
-        if (cancelled) return;
+        if (cancelled || mediaFailed || element.error) return;
         if (element.paused && element.currentTime < 0.05 && element.readyState < 3) {
           attempts += 1;
           if (attempts >= 3) return;
@@ -460,6 +483,7 @@
       element.addEventListener("loadeddata", tryPlay);
       element.addEventListener("loadedmetadata", tryPlay);
       element.addEventListener("pause", revive);
+      element.addEventListener("error", onError);
 
       armWatchdog();
     };
@@ -485,6 +509,7 @@
       element.removeEventListener("loadeddata", tryPlay);
       element.removeEventListener("loadedmetadata", tryPlay);
       element.removeEventListener("pause", revive);
+      element.removeEventListener("error", onError);
     };
   });
 
