@@ -1383,7 +1383,7 @@ dependencies = [
 
 [[package]]
 name = "fastview-core"
-version = "1.23.19"
+version = "1.23.20"
 dependencies = [
  "aes 0.8.4",
  "base64 0.23.1",
